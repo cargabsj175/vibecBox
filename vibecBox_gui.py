@@ -56,9 +56,26 @@ try:
         QWizardPage,
     )
 except ModuleNotFoundError as exc:  # pragma: no cover - depende del entorno
+    modulo = exc.name or "desconocido"
+    if modulo == "PyQt6.sip":
+        detalle = (
+            "PyQt6 está instalado, pero falta su dependencia 'PyQt6-sip'.\n"
+            "Instálala con:\n"
+            "  .venv/bin/pip install -r requirements.txt\n"
+            "O en el sistema, si vas a usar python3 directamente."
+        )
+    elif modulo == "PyQt6" or modulo.startswith("PyQt6."):
+        detalle = (
+            f"La instalación de PyQt6 está incompleta: falta '{modulo}'.\n"
+            "Reinstala las dependencias del proyecto con:\n"
+            "  .venv/bin/pip install --force-reinstall -r requirements.txt"
+        )
+    else:
+        detalle = f"Falta el módulo '{modulo}' importado por la GUI."
     raise SystemExit(
-        "PyQt6 no está instalado.\n"
-        "Crea el entorno del proyecto:\n"
+        f"No se pudo iniciar la GUI: {exc}\n"
+        f"{detalle}\n"
+        "Si aún no creaste el entorno del proyecto:\n"
         "  python3 -m venv --system-site-packages .venv\n"
         "  .venv/bin/pip install -r requirements.txt"
     ) from exc
