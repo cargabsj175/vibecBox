@@ -453,6 +453,103 @@ def main(argv: list[str] | None = None) -> int:
         else:
             check(FAIL, "Disco inexistente", "no lanzó DiskError")
 
+        # ---------------------------------------------------------------- #
+        # 7. Importar imagen desde una partición (raw) o dispositivo
+        # ---------------------------------------------------------------- #
+        raw_source = root / "particion.raw"
+        with raw_source.open("wb") as handle:
+            handle.write(b"\x00" * 4096)
+            handle.write(b"datos" * 1024)
+            handle.truncate(16 * 1024 * 1024)
+        imported = root / "importada.qcow2"
+        result = qemu.import_disk_image(raw_source, imported, qemu_img=qemu_img)
+        imported_info = qemu.disk_info(result, qemu_img=qemu_img)
+        check(
+            OK
+            if result == imported
+            and imported.read_bytes()[:4] == qemu.QCOW2_MAGIC
+            and imported_info.get("virtual-size") == 16 * 1024 * 1024
+            else FAIL,
+            "Importar raw → qcow2",
+            f"virtual-size={imported_info.get('virtual-size')}",
+        )
+        try:
+            qemu.import_disk_image(raw_source, imported, qemu_img=qemu_img)
+        except qemu.DiskError as exc:
+            check(OK, "Importar no sobrescribe", str(exc)[:60])
+        else:
+            check(FAIL, "Importar no sobrescribe", "sobrescribió sin force")
+        replaced = qemu.import_disk_image(
+            raw_source, imported, qemu_img=qemu_img, force=True
+        )
+        check(
+            OK if replaced == imported else FAIL,
+            "Importar con force",
+            "imagen reemplazada",
+        )
+        try:
+            qemu.import_disk_image(raw_source, raw_source, qemu_img=qemu_img, force=True)
+        except qemu.DiskError as exc:
+            check(OK, "Importar rechaza origen=destino", str(exc)[:60])
+        else:
+            check(FAIL, "Importar rechaza origen=destino", "no lanzó DiskError")
+        try:
+            qemu.import_disk_image(root / "fantasma.raw", root / "y.qcow2", qemu_img=qemu_img)
+        except qemu.DiskError as exc:
+            check(OK, "Importar rechaza origen ausente", str(exc)[:60])
+        else:
+            check(FAIL, "Importar rechaza origen ausente", "no lanzó DiskError")
+        if os.geteuid() != 0:
+            blocked = root / "bloqueada.raw"
+            blocked.write_bytes(b"\x00" * 512)
+            blocked.chmod(0o000)
+            try:
+                qemu.import_disk_image(blocked, root / "z.qcow2", qemu_img=qemu_img)
+            except qemu.DiskError as exc:
+                check(OK, "Importar sin permiso", str(exc)[:60])
+            else:
+                check(FAIL, "Importar sin permiso", "no lanzó DiskError")
+
+        fake_sysfs = root / "sysfs"
+
+        def make_dev(
+            name: str, sectors: int, *, partition: bool = False, model: str | None = None
+        ) -> None:
+            entry = fake_sysfs / name
+            entry.mkdir(parents=True)
+            (entry / "size").write_text(f"{sectors}\n", encoding="ascii")
+            if partition:
+                (entry / "partition").write_text("1\n", encoding="ascii")
+            if model:
+                (entry / "device").mkdir()
+                (entry / "device" / "model").write_text(model + "\n", encoding="utf-8")
+
+        make_dev("sda", 2 * 1024 * 1024, model="Disco de prueba")
+        make_dev("sda1", 1024 * 1024, partition=True)
+        make_dev("loop0", 100)
+        make_dev("sdb", 0)
+        fake_dev = root / "dev"
+        fake_dev.mkdir()
+        (fake_dev / "sda").write_bytes(b"")
+        (fake_dev / "sda1").write_bytes(b"")
+        devices = qemu.list_block_devices(sysfs=fake_sysfs, dev_root=fake_dev)
+        names = [device.name for device in devices]
+        sda1 = next((device for device in devices if device.name == "sda1"), None)
+        sda = next((device for device in devices if device.name == "sda"), None)
+        check(
+            OK
+            if names == ["sda", "sda1"]
+            and sda is not None
+            and sda.model == "Disco de prueba"
+            and sda1 is not None
+            and sda1.is_partition
+            and sda1.readable
+            and sda1.size_bytes == 1024 * 1024 * 512
+            else FAIL,
+            "Listar dispositivos de bloque",
+            ", ".join(names) or "ninguno",
+        )
+
     # -------------------------------------------------------------------- #
     # Informe
     # -------------------------------------------------------------------- #

@@ -27,7 +27,11 @@ import vibecBox_core as core
 LOG = logging.getLogger(__name__)
 
 DISK_TIMEOUT_S: Final[float] = 120.0
+IMPORT_TIMEOUT_S: Final[float] = 6 * 3600.0
 QCOW2_MAGIC: Final[bytes] = b"QFI\xfb"
+BLOCK_SECTOR_BYTES: Final[int] = 512
+# Dispositivos que no son discos ni particiones reales para importar.
+SKIPPED_BLOCK_PREFIXES: Final[tuple[str, ...]] = ("loop", "ram", "zram", "sr", "nbd")
 BOOT_CODES: Final[dict[str, str]] = {"disk": "c", "cdrom": "d", "network": "n"}
 
 # Máquina QEMU por arquitectura de invitado.
@@ -460,22 +464,188 @@ def ensure_disk(vm: models.VMConfig, **kwargs: object) -> Path:
     return create_disk(vm, **kwargs)  # type: ignore[arg-type]
 
 
+# --------------------------------------------------------------------------- #
+# Importar discos desde particiones o dispositivos reales
+# --------------------------------------------------------------------------- #
+@dataclass(frozen=True)
+class BlockDevice:
+    """Disco o partición visible en el host."""
+
+    name: str
+    path: str
+    size_bytes: int
+    is_partition: bool
+    readable: bool
+    model: str | None = None
+
+
+def list_block_devices(
+    *,
+    sysfs: str | Path = Path("/sys/class/block"),
+    dev_root: str | Path = "/dev",
+) -> list[BlockDevice]:
+    """Lista discos y particiones leyendo sysfs (sin privilegios)."""
+    root = Path(sysfs)
+    if not root.is_dir():
+        return []
+
+    devices: list[BlockDevice] = []
+    for entry in sorted(root.iterdir(), key=lambda item: item.name):
+        name = entry.name
+        if name.startswith(SKIPPED_BLOCK_PREFIXES):
+            continue
+        try:
+            sectors = int((entry / "size").read_text(encoding="ascii").strip())
+        except (OSError, ValueError):
+            continue
+        if sectors <= 0:
+            continue
+        try:
+            model = (
+                (entry / "device" / "model")
+                .read_text(encoding="utf-8", errors="replace")
+                .strip()
+                or None
+            )
+        except OSError:
+            model = None
+        path = Path(dev_root) / name
+        devices.append(
+            BlockDevice(
+                name=name,
+                path=str(path),
+                size_bytes=sectors * BLOCK_SECTOR_BYTES,
+                is_partition=(entry / "partition").is_file(),
+                readable=os.access(path, os.R_OK),
+                model=model,
+            )
+        )
+    return devices
+
+
+def import_disk_image(
+    source: str | Path,
+    destination: str | Path,
+    *,
+    qemu_img: str | None = None,
+    force: bool = False,
+    timeout: float | None = IMPORT_TIMEOUT_S,
+) -> Path:
+    """Convierte una partición o disco (raw) en un qcow2 atómico.
+
+    No usa sudo: el usuario necesita permiso de lectura sobre el origen.
+    Escribe en un ``.part`` junto al destino, valida el magic qcow2 y lo
+    instala con ``os.replace``.
+    """
+    src = Path(source).expanduser()
+    dest = Path(destination).expanduser()
+
+    if not src.exists():
+        raise DiskError(f"El origen no existe: {src}")
+    try:
+        is_block = src.is_block_device()
+    except OSError:
+        is_block = False
+    if not is_block and not src.is_file():
+        raise DiskError(
+            f"El origen no es una partición ni un dispositivo de bloque: {src}"
+        )
+    if not os.access(src, os.R_OK):
+        raise DiskError(
+            f"Sin permiso de lectura sobre {src}. Añade tu usuario al grupo "
+            "«disk» o concede una ACL de lectura; vibecBox no usa sudo."
+        )
+    if dest.is_dir():
+        raise DiskError(f"El destino es un directorio: {dest}")
+    if dest.exists() and not force:
+        raise DiskError(
+            f"El destino ya existe: {dest}. Usa force=True para reemplazarlo."
+        )
+    try:
+        if src.resolve() == dest.resolve():
+            raise DiskError("El origen y el destino no pueden ser el mismo fichero.")
+    except OSError:
+        pass
+
+    tool = _resolve_qemu_img(qemu_img)
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise DiskError(f"No se pudo crear {dest.parent}: {exc}") from exc
+
+    created = dest.with_name(f".{dest.name}.part")
+    created.unlink(missing_ok=True)
+    command = [
+        tool,
+        "convert",
+        "-f",
+        "raw",
+        "-O",
+        "qcow2",
+        str(src),
+        str(created),
+    ]
+    LOG.info("Convirtiendo %s en imagen qcow2: %s", src, dest)
+    try:
+        completed = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        created.unlink(missing_ok=True)
+        raise DiskError(
+            f"La conversión de {src} superó el tiempo límite ({timeout} s)."
+        ) from exc
+    except (OSError, subprocess.SubprocessError) as exc:
+        created.unlink(missing_ok=True)
+        raise DiskError(f"No se pudo ejecutar qemu-img: {exc}") from exc
+
+    if completed.returncode != 0:
+        created.unlink(missing_ok=True)
+        detail = (completed.stderr or completed.stdout or "").strip()
+        raise DiskError(f"qemu-img convert falló ({completed.returncode}): {detail}")
+
+    try:
+        with created.open("rb") as handle:
+            if handle.read(4) != QCOW2_MAGIC:
+                raise DiskError("qemu-img no generó un qcow2 válido.")
+        os.replace(created, dest)
+    except DiskError:
+        created.unlink(missing_ok=True)
+        raise
+    except OSError as exc:
+        created.unlink(missing_ok=True)
+        raise DiskError(f"No se pudo instalar {dest}: {exc}") from exc
+
+    LOG.info("Imagen creada: %s", dest)
+    return dest
+
+
 __all__ = [
     "AARCH64_FIRMWARE_NAME",
+    "BLOCK_SECTOR_BYTES",
     "BOOT_CODES",
     "BuildPlan",
     "DISK_TIMEOUT_S",
     "DiskError",
+    "IMPORT_TIMEOUT_S",
     "MACHINE_BY_ARCH",
     "QCOW2_MAGIC",
     "QemuConfigError",
+    "SKIPPED_BLOCK_PREFIXES",
     "VIDEO_DEVICES",
     "VIDEO_DEVICES_BY_ARCH",
+    "BlockDevice",
     "build_args",
     "create_disk",
     "disk_info",
     "ensure_disk",
     "find_aarch64_firmware",
     "find_data_dir",
+    "import_disk_image",
+    "list_block_devices",
     "plan_launch",
 ]
