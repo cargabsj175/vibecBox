@@ -31,7 +31,7 @@ Los principios no negociables de vibecBox son:
 - **Multi-arquitectura**: invitados x86_64 (KVM/TCG), aarch64 y riscv64 (TCG).
 - **Configuración con pestañas**: las VMs creadas se editan como en VirtualBox (General, Sistema, Almacenamiento, Audio, Red y Pantalla).
 - **Audio y red configurables**: AC97, HDA, ES1370 y Sound Blaster 16; NAT con reenvío SSH, adaptador puente en la red del host y tarjetas virtio-net, e1000, rtl8139 o ne2k_pci.
-- **SO clásicos**: disco y CD IDE, CPU 486/Pentium con TCG, sin ACPI ni tablet USB, y **plantillas** para Windows 3.x, 95 y 98 fáciles de copiar y editar.
+- **SO clásicos y distros retro**: disco y CD IDE, buses SCSI y NVMe, CPU 486/Pentium con TCG, sin ACPI ni tablet USB, y **plantillas** para Windows 3.x/9x y Linux de los 2000 (Mandriva, Red Hat 9, Debian 4, openSUSE 10.2, Knoppix 5).
 - **Discos desde particiones reales**: crea una imagen qcow2 desde una partición o un disco del host, sin `sudo`.
 - **Sin libvirt**: totalmente autónomo, sin daemones de sistema.
 - **Sin VNC/SPICE**: la ventana es nativa de QEMU/GTK-SDL, sin framebuffer embebido.
@@ -133,7 +133,7 @@ El asistente se usa solo para crear la VM. Para cambiar una VM ya creada,
 |---|---|
 | General | Nombre, ISO y notas |
 | Sistema | RAM, vCPU, arquitectura, tipo de máquina (`auto`, `q35`, `pc`, `virt`) y arranque |
-| Almacenamiento | Fichero de disco y tamaño (si el disco aún no existe) |
+| Almacenamiento | Fichero de disco, tamaño y bus (`virtio`, `ide`, `scsi`, `nvme`) |
 | Audio | Tarjeta de sonido y salida del host |
 | Red | Modo, puente, puerto SSH y tarjeta de red |
 | Pantalla | Modelo de vídeo válido para la arquitectura |
@@ -151,6 +151,18 @@ La salida del host es automática (PipeWire si hay socket, ALSA si existe
 `/dev/snd`, si no `none` para que el invitado vea la tarjeta sin sonar). Se
 puede fijar por VM o con `VIBECBOX_AUDIO_DRIVER` (`none`, `pipewire`, `alsa`,
 `sdl`, `oss`, `jack`, `dbus`).
+
+### Almacenamiento
+
+| Bus | Dispositivo QEMU | Uso |
+|---|---|---|
+| VirtIO | `virtio-blk-pci` + CD `virtio-scsi` | Recomendado para SO modernos. |
+| IDE | `ide-hd` / `ide-cd` (solo x86_64) | SO clásicos y Linux de los años 2000. |
+| SCSI | `virtio-scsi-pci` + `scsi-hd` / `scsi-cd` | Invitados con drivers SCSI. |
+| NVMe | `nvme` (serial `vb<id>`) | SO modernos; la ISO se añade en un controlador SCSI. |
+
+El bus IDE necesita `x86_64` y la máquina `pc`. NVMe no tiene unidad de CD:
+la ISO se conecta con `virtio-scsi`.
 
 ### Red
 
@@ -183,6 +195,11 @@ El asistente **Nueva máquina virtual** incluye un selector de plantilla con:
 | Windows 3.x (3.1 / 3.11) | 32 MB | 256 MB | 1 GB | 2 GB |
 | Windows 95 | 128 MB | 512 MB | 2 GB | 2 GB |
 | Windows 98 | 256 MB | 512 MB | 4 GB | 8 GB |
+| Mandriva Linux 2006 | 512 MB | 2048 MB | 8 GB | 32 GB |
+| Red Hat Linux 9 | 256 MB | 1024 MB | 6 GB | 20 GB |
+| Debian 4.0 «Etch» | 256 MB | 1024 MB | 6 GB | 20 GB |
+| openSUSE 10.2 | 512 MB | 2048 MB | 8 GB | 32 GB |
+| Knoppix 5 (live CD) | 512 MB | 2048 MB | 4 GB | 8 GB |
 
 Las plantillas son ficheros `.ini` con comentarios. Para crear la tuya, copia
 uno de `templates/` (por ejemplo `templates/windows-98.ini`), cámbialo y
@@ -200,7 +217,10 @@ Puedes usar otra carpeta con `VIBECBOX_TEMPLATES=/ruta`. Cada plantilla tiene
 imagen como disco.
 
 - No usa `sudo`: el usuario necesita permiso de lectura sobre el dispositivo
-  (grupo `disk` o una ACL); si falta, el diálogo lo indica.
+  (grupo `disk` o una ACL); si falta, el diálogo muestra el comando
+  `sudo setfacl -m u:$USER:r /dev/sdX`, que ejecutas tú una vez. No se usa
+  polkit porque haría falta un asistente con privilegios y vibecBox no eleva
+  permisos.
 - La conversión corre fuera del hilo de la interfaz y se escribe en un
   `.part` que se valida (magic qcow2) antes de reemplazar el destino.
 - Una partición suelta no incluye la tabla de particiones: para arrancar

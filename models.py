@@ -75,7 +75,7 @@ CPU_MODELS: Final[tuple[str, ...]] = (
 CLASSIC_CPUS: Final[tuple[str, ...]] = tuple(
     cpu for cpu in CPU_MODELS if cpu != "auto"
 )
-DISK_BUSES: Final[tuple[str, ...]] = ("virtio", "ide")
+DISK_BUSES: Final[tuple[str, ...]] = ("virtio", "ide", "scsi", "nvme")
 _BRIDGE_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9_.-]{1,15}$")
 # Modelos de vídeo que cada binario de QEMU puede crear: en aarch64 no hay
 # virtio-vga ni VGA genérico en la máquina virt (comprobado con -device help).

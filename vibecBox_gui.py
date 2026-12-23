@@ -512,6 +512,8 @@ class StoragePage(QWizardPage):
         self.bus_combo = QComboBox()
         self.bus_combo.addItem(self.tr("VirtIO (recomendado)"), "virtio")
         self.bus_combo.addItem(self.tr("IDE (SO clásicos)"), "ide")
+        self.bus_combo.addItem(self.tr("SCSI (virtio-scsi)"), "scsi")
+        self.bus_combo.addItem(self.tr("NVMe (SO modernos)"), "nvme")
 
         self.path_label = QLabel()
         self.path_label.setWordWrap(True)
@@ -1127,6 +1129,10 @@ class VMSettingsDialog(QDialog):
             self.tr("VirtIO (recomendado)"), "virtio"
         )
         self.disk_bus_combo.addItem(self.tr("IDE (SO clásicos)"), "ide")
+        self.disk_bus_combo.addItem(self.tr("SCSI (virtio-scsi)"), "scsi")
+        self.disk_bus_combo.addItem(
+            self.tr("NVMe (SO modernos)"), "nvme"
+        )
 
         self.disk_hint = QLabel()
         self.disk_hint.setWordWrap(True)
@@ -1848,7 +1854,8 @@ class ImportDiskDialog(QDialog):
             errors.append(
                 self.tr(
                     "Sin permiso de lectura sobre {path}. Añade tu usuario al "
-                    "grupo «disk» o concede una ACL; vibecBox no usa sudo."
+                    "grupo «disk» o concede una ACL de lectura con: sudo "
+                    "setfacl -m u:$USER:r {path}. vibecBox no usa sudo."
                 ).format(path=device.path)
             )
         destination = self.destination_edit.text().strip()
@@ -1884,6 +1891,13 @@ class ImportDiskDialog(QDialog):
                         "Partición: la imagen contendrá solo esta partición y "
                         "no la tabla de particiones del disco."
                     )
+                )
+            if not device.readable:
+                parts.append(
+                    self.tr(
+                        "Para dar lectura solo a tu usuario: "
+                        "sudo setfacl -m u:$USER:r {path}"
+                    ).format(path=device.path)
                 )
             self.device_info.setText("\n".join(parts))
         errors = self._errors()
@@ -2754,7 +2768,8 @@ class MainWindow(QMainWindow):
             self.tr("Acerca de vibecBox"),
             self.tr(
                 "<h3>vibecBox</h3>"
-                "<p><i>vivi is not VirtualBox</i></p>"
+                "<p><i>vibecBox is not VirtualBox</i></p>"
+                "<p>Autor: Carlos Sánchez</p>"
                 "<p>GUI de escritorio que imita a VirtualBox y ejecuta "
                 "QEMU/KVM nativo, sin libvirt y sin VNC/SPICE embebido.</p>"
             )

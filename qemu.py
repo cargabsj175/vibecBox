@@ -367,7 +367,7 @@ def plan_launch(
 
     args += ["-smp", str(vm.vcpus), "-m", f"{vm.ram_mb}M"]
 
-    # Disco principal: VirtIO (moderno) o IDE (SO clásicos).
+    # Disco principal: VirtIO (moderno), IDE (SO clásicos), SCSI o NVMe.
     disk = vm.resolved_disk_path()
     if check_disk and not disk.is_file():
         warnings.append(
@@ -377,12 +377,23 @@ def plan_launch(
         "-drive",
         f"file={_escape(disk)},if=none,id=disk0,format=qcow2,cache=writeback,discard=unmap",
     ]
+    scsi_controller = ["-device", "virtio-scsi-pci,id=scsi0"]
     if vm.disk_bus == "ide":
         args += ["-device", "ide-hd,drive=disk0,bus=ide.0"]
+    elif vm.disk_bus == "scsi":
+        args += scsi_controller + [
+            "-device",
+            "scsi-hd,drive=disk0,bus=scsi0.0",
+        ]
+    elif vm.disk_bus == "nvme":
+        args += [
+            "-device",
+            f"nvme,drive=disk0,serial=vb{vm.id[:8]}",
+        ]
     else:
         args += ["-device", "virtio-blk-pci,drive=disk0"]
 
-    # ISO: CD IDE en SO clásicos o CD SCSI VirtIO en el resto.
+    # ISO: CD IDE en SO clásicos y CD SCSI en el resto (NVMe no tiene CD).
     if vm.iso_path:
         iso = Path(vm.iso_path).expanduser()
         if check_disk and not iso.is_file():
@@ -393,10 +404,13 @@ def plan_launch(
         ]
         if vm.disk_bus == "ide":
             args += ["-device", "ide-cd,drive=cd0,bus=ide.1"]
-        else:
+        elif vm.disk_bus == "scsi":
             args += [
                 "-device",
-                "virtio-scsi-pci,id=scsi0",
+                "scsi-cd,drive=cd0,bus=scsi0.0,lun=1",
+            ]
+        else:
+            args += scsi_controller + [
                 "-device",
                 "scsi-cd,drive=cd0,bus=scsi0.0",
             ]

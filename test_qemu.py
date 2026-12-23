@@ -413,6 +413,38 @@ def main(argv: list[str] | None = None) -> int:
         else:
             check(FAIL, "IDE rechaza aarch64", "ide aceptado")
 
+        scsi_plan = qemu.plan_launch(
+            vm(disk_bus="scsi"),
+            qemu_path=qemu_path,
+            kvm_available=True,
+            audio_driver="none",
+        )
+        sa = scsi_plan.args
+        check(
+            OK
+            if has_pair(sa, "-device", "virtio-scsi-pci,id=scsi0")
+            and has_pair(sa, "-device", "scsi-hd,drive=disk0,bus=scsi0.0")
+            and has_pair(sa, "-device", "scsi-cd,drive=cd0,bus=scsi0.0,lun=1")
+            else FAIL,
+            "Disco y CD SCSI",
+            "virtio-scsi + scsi-hd + scsi-cd",
+        )
+        nvme_plan = qemu.plan_launch(
+            vm(disk_bus="nvme"),
+            qemu_path=qemu_path,
+            kvm_available=True,
+            audio_driver="none",
+        )
+        na = nvme_plan.args
+        check(
+            OK
+            if any(arg.startswith("nvme,drive=disk0,serial=vb") for arg in na)
+            and has_pair(na, "-device", "scsi-cd,drive=cd0,bus=scsi0.0")
+            else FAIL,
+            "Disco NVMe con CD SCSI",
+            "nvme + scsi-cd",
+        )
+
         check(
             OK
             if has_pair(
@@ -775,6 +807,31 @@ def main(argv: list[str] | None = None) -> int:
             else FAIL,
             "Plantillas integradas",
             ", ".join(builtin_ids) or "ninguna",
+        )
+        retro_ids = {
+            "mandriva-2006",
+            "redhat-9",
+            "debian-4",
+            "opensuse-10",
+            "knoppix-5",
+        }
+        mandriva = templates_mod.get_template("mandriva-2006")
+        mandriva_config = (
+            mandriva.build_config("Mi Mandriva") if mandriva else None
+        )
+        check(
+            OK
+            if retro_ids.issubset(set(builtin_ids))
+            and mandriva_config is not None
+            and mandriva_config.machine == "pc"
+            and mandriva_config.disk_bus == "ide"
+            and mandriva_config.sound == "ac97"
+            and mandriva_config.nic == "e1000"
+            and mandriva_config.video == "std"
+            and not mandriva_config.rtc_localtime
+            else FAIL,
+            "Plantillas retro Linux",
+            ", ".join(sorted(retro_ids & set(builtin_ids))) or "ninguna",
         )
         win95 = templates_mod.get_template("windows-95")
         win95_config = win95.build_config("Mi Windows 95") if win95 else None

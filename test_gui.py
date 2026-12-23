@@ -682,6 +682,17 @@ def main(argv: list[str] | None = None) -> int:
             f"RAM {tpl_res.ram_spin.value()}/{tpl_res.ram_spin.maximum()} MB · "
             f"disco {tpl_sto.disk_spin.value()}/{tpl_sto.disk_spin.maximum()} GB",
         )
+        bus_items = [
+            tpl_sto.bus_combo.itemData(index)
+            for index in range(tpl_sto.bus_combo.count())
+        ]
+        check(
+            OK
+            if bus_items == ["virtio", "ide", "scsi", "nvme"]
+            else FAIL,
+            "Buses de almacenamiento",
+            ", ".join(str(item) for item in bus_items),
+        )
         tpl_page.name_edit.setText("Windows 95 de prueba")
         tpl_config = tpl_wizard._build_config()
         tpl_errors = tpl_config.validate(

@@ -1,12 +1,22 @@
 # Plantillas de vibecBox
 
 Las plantillas rellenan los valores de una máquina virtual nueva desde el
-asistente «Nueva máquina virtual». Vienen tres plantillas para sistemas
-clásicos:
+asistente «Nueva máquina virtual». Vienen plantillas para sistemas clásicos y
+Linux de los años 2000:
 
 - `windows-3x.ini` — Windows 3.1 / 3.11
 - `windows-95.ini` — Windows 95
 - `windows-98.ini` — Windows 98
+- `mandriva-2006.ini` — Mandriva Linux 2006
+- `redhat-9.ini` — Red Hat Linux 9
+- `debian-4.ini` — Debian GNU/Linux 4.0 «Etch»
+- `opensuse-10.ini` — openSUSE 10.2
+- `knoppix-5.ini` — Knoppix 5 (live CD)
+
+Los Linux de los años 2000 usan `machine = pc` y `disk_bus = ide` (sus
+kernels no siempre conocen AHCI ni VirtIO), vídeo `std`, sonido `ac97` y red
+`e1000`. Usan la CPU automática con KVM; si el invitado no arranca, prueba
+`cpu = pentium3` (usa TCG, más lento pero compatible).
 
 ## Crear tu propia plantilla
 
@@ -45,7 +55,7 @@ lee solo esa carpeta (separada por `:` si hay varias).
 | `arch` | `x86_64`, `aarch64` o `riscv64`. |
 | `machine` | `auto`, `q35`, `pc` (para SO clásicos) o `virt`. |
 | `cpu` | `auto`, `486`, `pentium`, `pentium2`, `pentium3` o `qemu32`. Una CPU clásica usa TCG (más lenta, pero compatible). |
-| `disk_bus` | `virtio` (moderno) o `ide` (SO clásicos). |
+| `disk_bus` | `virtio` (moderno), `ide` (SO clásicos), `scsi` (virtio-scsi) o `nvme` (SO modernos). El CD usa IDE con `ide` y SCSI con el resto. |
 | `acpi` | `si` o `no`. |
 | `usb_tablet` | `si` o `no` (el ratón USB necesita drivers en SO antiguos). |
 | `rtc_localtime` | `si` pon el reloj en hora local (Windows lo espera); `no` usa UTC. |
