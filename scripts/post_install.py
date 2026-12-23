@@ -4,8 +4,22 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
+from pathlib import Path
+
+
+def _run(command: list[str]) -> None:
+    """Ejecuta una herramienta de caché si existe; nunca hace fallar la instalación."""
+    tool = command[0]
+    if shutil.which(tool) is None:
+        print(f"post-install: {tool} no está instalado; se omite.", file=sys.stderr)
+        return
+    try:
+        subprocess.run(command, check=False, timeout=60)
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"post-install: {tool} falló: {exc}", file=sys.stderr)
 
 
 def main() -> int:
@@ -16,16 +30,10 @@ def main() -> int:
 
     prefix = sys.argv[1]
     datadir = sys.argv[2]
-    base = os.path.join(prefix, datadir)
+    base = Path(prefix) / datadir
 
-    subprocess.run(
-        ["update-desktop-database", os.path.join(base, "applications")],
-        check=False,
-    )
-    subprocess.run(
-        ["gtk-update-icon-cache", "-f", "-t", os.path.join(base, "icons", "hicolor")],
-        check=False,
-    )
+    _run(["update-desktop-database", str(base / "applications")])
+    _run(["gtk-update-icon-cache", "-f", "-t", str(base / "icons" / "hicolor")])
     return 0
 
 
