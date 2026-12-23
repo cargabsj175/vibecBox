@@ -83,6 +83,36 @@ def main(argv: list[str] | None = None) -> int:
             f"{len(bad_errors)} errores detectados",
         )
 
+        bad_extras = models.VMConfig(
+            name="Mala extra",
+            sound="sb16",
+            nic="wifi",
+            machine="isapc",
+            ssh_port=70000,
+            network="bridge",
+            bridge_name="br con espacios",
+        )
+        extras_errors = bad_extras.validate(
+            ram_max_mb=ram_max, cores_max=cores_max
+        )
+        check(
+            OK if len(extras_errors) >= 5 else FAIL,
+            "Validación de sonido y red",
+            f"{len(extras_errors)} errores detectados",
+        )
+
+        legacy_vm = models.VMConfig(
+            name="Windows 9x", machine="pc", sound="sb16", nic="rtl8139"
+        )
+        check(
+            OK
+            if not legacy_vm.validate(ram_max_mb=ram_max, cores_max=cores_max)
+            and legacy_vm.resolved_machine() == "pc"
+            else FAIL,
+            "VM clásica válida",
+            "pc · sb16 · rtl8139",
+        )
+
         duplicated = models.VMConfig(name="prueba etapa 2")
         dup_errors = duplicated.validate(
             ram_max_mb=ram_max,
@@ -414,6 +444,155 @@ def main(argv: list[str] | None = None) -> int:
             rebuilt.id,
         )
         store.delete(existing.id)
+
+        # Ventana de configuración con pestañas para VMs creadas.
+        configured = models.VMConfig(
+            name="VM configurable",
+            ram_mb=1024,
+            vcpus=1,
+            disk_gb=8,
+            network="user",
+            ssh_port=2222,
+            nic="e1000",
+            sound="ac97",
+            audio_driver="none",
+        )
+        store.save(configured)
+        settings = gui.VMSettingsDialog(store, host, window, existing=configured)
+        tab_titles = [
+            settings.tabs.tabText(index)
+            for index in range(settings.tabs.count())
+        ]
+        check(
+            OK
+            if tab_titles
+            == ["General", "Sistema", "Almacenamiento", "Audio", "Red", "Pantalla"]
+            else FAIL,
+            "Configuración con pestañas",
+            " · ".join(tab_titles),
+        )
+        check(
+            OK
+            if settings.name_edit.text() == configured.name
+            and settings.ram_spin.value() == 1024
+            and settings.cpu_spin.value() == 1
+            and settings.disk_spin.value() == 8
+            and settings.network_combo.currentData() == "user"
+            and settings.ssh_port_spin.value() == 2222
+            and settings.nic_combo.currentData() == "e1000"
+            and settings.sound_combo.currentData() == "ac97"
+            and settings.audio_driver_combo.currentData() == "none"
+            and settings.machine_combo.currentData() == "auto"
+            else FAIL,
+            "Configuración _load",
+            "valores restaurados",
+        )
+        settings.sound_combo.setCurrentIndex(
+            settings.sound_combo.findData("sb16")
+        )
+        settings.audio_driver_combo.setCurrentIndex(
+            settings.audio_driver_combo.findData("none")
+        )
+        settings.machine_combo.setCurrentIndex(
+            settings.machine_combo.findData("pc")
+        )
+        settings.network_combo.setCurrentIndex(
+            settings.network_combo.findData("bridge")
+        )
+        settings.bridge_combo.setEditText("br0")
+        settings.nic_combo.setCurrentIndex(
+            settings.nic_combo.findData("rtl8139")
+        )
+        settings.name_edit.setText("VM clásica configurada")
+        settings_warnings: list[str] = []
+        original_warning_settings = gui.QMessageBox.warning
+        gui.QMessageBox.warning = (
+            lambda _parent, _title, text, *a, **k: (
+                settings_warnings.append(str(text))
+                or gui.QMessageBox.StandardButton.Ok
+            )
+        )
+        try:
+            settings.accept()
+        finally:
+            gui.QMessageBox.warning = original_warning_settings
+        saved_settings = (
+            store.get(configured.id)
+            if settings.result_config is not None
+            else None
+        )
+        check(
+            OK
+            if saved_settings is not None
+            and not settings_warnings
+            and saved_settings.name == "VM clásica configurada"
+            and saved_settings.sound == "sb16"
+            and saved_settings.machine == "pc"
+            and saved_settings.network == "bridge"
+            and saved_settings.bridge_name == "br0"
+            and saved_settings.ssh_port == 0
+            and saved_settings.nic == "rtl8139"
+            else FAIL,
+            "Configuración guarda cambios",
+            "sb16 · pc · bridge br0 · rtl8139",
+        )
+        settings.deleteLater()
+
+        invalid_settings = gui.VMSettingsDialog(
+            store, host, window, existing=store.get(configured.id)
+        )
+        invalid_settings.sound_combo.setCurrentIndex(
+            invalid_settings.sound_combo.findData("sb16")
+        )
+        invalid_settings.machine_combo.setCurrentIndex(
+            invalid_settings.machine_combo.findData("auto")
+        )
+        settings_warnings.clear()
+        gui.QMessageBox.warning = (
+            lambda _parent, _title, text, *a, **k: (
+                settings_warnings.append(str(text))
+                or gui.QMessageBox.StandardButton.Ok
+            )
+        )
+        try:
+            invalid_settings.accept()
+        finally:
+            gui.QMessageBox.warning = original_warning_settings
+        check(
+            OK
+            if invalid_settings.result_config is None
+            and settings_warnings
+            and "Sound Blaster 16" in settings_warnings[-1]
+            else FAIL,
+            "Configuración rechaza SB16 en q35",
+            settings_warnings[-1] if settings_warnings else "sin aviso",
+        )
+        invalid_settings.deleteLater()
+        store.delete(configured.id)
+
+        # edit_vm usa la ventana con pestañas, no el asistente.
+        opened: list[str] = []
+
+        class _FakeSettingsDialog:
+            def __init__(self, _store, _host, _parent=None, existing=None):
+                opened.append(existing.id if existing else "")
+                self.result_config = None
+
+            def exec(self):
+                return gui.QDialog.DialogCode.Rejected
+
+        real_dialog_cls = gui.VMSettingsDialog
+        gui.VMSettingsDialog = _FakeSettingsDialog  # type: ignore[assignment]
+        try:
+            window._select_id(vm.id)
+            window.edit_vm()
+        finally:
+            gui.VMSettingsDialog = real_dialog_cls
+        check(
+            OK if opened == [vm.id] else FAIL,
+            "edit_vm abre pestañas",
+            f"VM {opened[0][:8]}" if opened else "no abrió diálogo",
+        )
 
         # Asistente multi-arquitectura: vídeo válido por arquitectura.
         arch_wizard = gui.VMWizard(store, host, window)

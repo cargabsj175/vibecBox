@@ -60,6 +60,7 @@ try:
         QSplitter,
         QStackedLayout,
         QStyle,
+        QTabWidget,
         QToolBar,
         QVBoxLayout,
         QWidget,
@@ -658,6 +659,464 @@ class VMWizard(QWizard):
             ram_max_mb=self.host.effective_ram_max_mb,
             cores_max=self.host.effective_cores_max,
             existing_names=self.store.names(exclude_id=self.existing_id),
+            check_paths=True,
+        )
+        if errors:
+            QMessageBox.warning(
+                self,
+                self.tr("Configuración no válida"),
+                "\n• ".join(errors),
+            )
+            return
+        self.store.save(config)
+        self.result_config = config
+        super().accept()
+
+
+# --------------------------------------------------------------------------- #
+# Configuración con pestañas (VMs existentes, estilo VirtualBox)
+# --------------------------------------------------------------------------- #
+class VMSettingsDialog(QDialog):
+    """Ventana con pestañas para configurar una VM ya creada."""
+
+    def __init__(
+        self,
+        store: models.VMStore,
+        host: HostInfo,
+        parent: QWidget | None = None,
+        existing: models.VMConfig | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.store = store
+        self.host = host
+        self.existing = existing or models.VMConfig(name="VM nueva")
+        self.result_config: models.VMConfig | None = None
+
+        self.setWindowTitle(
+            self.tr("Configuración — {name}").format(name=self.existing.name)
+        )
+        self.resize(660, 540)
+
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self._build_general_tab(), self.tr("General"))
+        self.tabs.addTab(self._build_system_tab(), self.tr("Sistema"))
+        self.tabs.addTab(self._build_storage_tab(), self.tr("Almacenamiento"))
+        self.tabs.addTab(self._build_audio_tab(), self.tr("Audio"))
+        self.tabs.addTab(self._build_network_tab(), self.tr("Red"))
+        self.tabs.addTab(self._build_display_tab(), self.tr("Pantalla"))
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText(
+            self.tr("Guardar")
+        )
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(
+            self.tr("Cancelar")
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        self.buttons = buttons
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.tabs, 1)
+        layout.addWidget(buttons)
+
+        self._load(self.existing)
+
+    # -- pestañas ---------------------------------------------------------- #
+    def _build_general_tab(self) -> QWidget:
+        tab = QWidget()
+        self.name_edit = QLineEdit()
+        self.name_edit.setMaxLength(models.MAX_NAME_LENGTH)
+
+        self.iso_edit = QLineEdit()
+        self.iso_edit.setPlaceholderText(
+            self.tr("Sin ISO (arranque desde disco)")
+        )
+        browse = QPushButton(self.tr("Examinar…"))
+        browse.clicked.connect(self._pick_iso)
+        clear = QPushButton(self.tr("Quitar"))
+        clear.clicked.connect(self.iso_edit.clear)
+        iso_row = QHBoxLayout()
+        iso_row.addWidget(self.iso_edit, 1)
+        iso_row.addWidget(browse)
+        iso_row.addWidget(clear)
+
+        self.notes_edit = QPlainTextEdit()
+        self.notes_edit.setFixedHeight(80)
+        self.notes_edit.setPlaceholderText(self.tr("Notas opcionales"))
+
+        layout = QFormLayout(tab)
+        layout.addRow(self.tr("Nombre:"), self.name_edit)
+        layout.addRow(self.tr("Imagen ISO:"), iso_row)
+        layout.addRow(self.tr("Notas:"), self.notes_edit)
+        return tab
+
+    def _build_system_tab(self) -> QWidget:
+        tab = QWidget()
+        ram_max = self.host.effective_ram_max_mb
+        cores_max = self.host.effective_cores_max
+
+        self.ram_spin = QSpinBox()
+        self.ram_spin.setRange(models.MIN_RAM_MB, ram_max)
+        self.ram_spin.setSingleStep(256)
+        self.ram_spin.setSuffix(self.tr(" MB"))
+
+        self.cpu_spin = QSpinBox()
+        self.cpu_spin.setRange(1, cores_max)
+        self.cpu_spin.setSuffix(self.tr(" vCPU"))
+
+        self.arch_combo = QComboBox()
+        for arch in models.ARCHES:
+            label = (
+                arch
+                if arch == models.DEFAULT_ARCH
+                else self.tr("{arch} (emulada, TCG)").format(arch=arch)
+            )
+            self.arch_combo.addItem(label, arch)
+        self.arch_combo.currentIndexChanged.connect(self._refresh_machine)
+        self.arch_combo.currentIndexChanged.connect(self._refresh_video)
+
+        self.machine_combo = QComboBox()
+        self._refresh_machine()
+
+        self.boot_combo = QComboBox()
+        self.boot_combo.addItem(self.tr("Disco duro"), "disk")
+        self.boot_combo.addItem(self.tr("CD/ISO"), "cdrom")
+        self.boot_combo.addItem(self.tr("Red (PXE)"), "network")
+
+        note = QLabel(
+            self.tr(
+                "pc (i440FX) añade buses ISA clásicos (p. ej. Sound Blaster 16 "
+                "para Windows 3.x/9x). Solo la arquitectura del host usa KVM."
+            )
+        )
+        note.setWordWrap(True)
+        note.setObjectName("EmptyLabel")
+
+        layout = QFormLayout(tab)
+        layout.addRow(self.tr("Memoria RAM:"), self.ram_spin)
+        layout.addRow(self.tr("Procesadores:"), self.cpu_spin)
+        layout.addRow(self.tr("Arquitectura:"), self.arch_combo)
+        layout.addRow(self.tr("Tipo de máquina:"), self.machine_combo)
+        layout.addRow(self.tr("Arranque:"), self.boot_combo)
+        layout.addRow(note)
+        return tab
+
+    def _build_storage_tab(self) -> QWidget:
+        tab = QWidget()
+        self.disk_path_edit = QLineEdit()
+        self.disk_path_edit.textChanged.connect(self._update_disk_state)
+        browse = QPushButton(self.tr("Examinar…"))
+        browse.clicked.connect(self._pick_disk)
+        path_row = QHBoxLayout()
+        path_row.addWidget(self.disk_path_edit, 1)
+        path_row.addWidget(browse)
+
+        self.disk_spin = QSpinBox()
+        self.disk_spin.setRange(models.MIN_DISK_GB, models.MAX_DISK_GB)
+        self.disk_spin.setSuffix(self.tr(" GB"))
+
+        self.disk_hint = QLabel()
+        self.disk_hint.setWordWrap(True)
+        self.disk_hint.setObjectName("EmptyLabel")
+
+        layout = QFormLayout(tab)
+        layout.addRow(self.tr("Fichero de disco:"), path_row)
+        layout.addRow(self.tr("Tamaño:"), self.disk_spin)
+        layout.addRow(self.disk_hint)
+        return tab
+
+    def _build_audio_tab(self) -> QWidget:
+        tab = QWidget()
+        self.sound_combo = QComboBox()
+        for value, label in (
+            ("none", self.tr("Sin audio")),
+            ("ac97", self.tr("AC97 (Intel 82801AA)")),
+            ("hda", self.tr("Intel HD Audio (HDA)")),
+            ("es1370", self.tr("ENSONIQ ES1370")),
+            (
+                "sb16",
+                self.tr("Sound Blaster 16 (ISA, Windows 3.x/9x)"),
+            ),
+        ):
+            self.sound_combo.addItem(label, value)
+        self.sound_combo.currentIndexChanged.connect(self._refresh_sound_hint)
+
+        self.audio_driver_combo = QComboBox()
+        for value, label in (
+            ("", self.tr("Automática (según el host)")),
+            ("none", self.tr("Sin salida al host (none)")),
+            ("pipewire", "PipeWire"),
+            ("alsa", "ALSA"),
+            ("sdl", "SDL"),
+            ("oss", "OSS"),
+            ("jack", "JACK"),
+            ("dbus", "DBus"),
+        ):
+            self.audio_driver_combo.addItem(label, value)
+
+        self.sound_hint = QLabel()
+        self.sound_hint.setWordWrap(True)
+        self.sound_hint.setObjectName("EmptyLabel")
+
+        layout = QFormLayout(tab)
+        layout.addRow(self.tr("Tarjeta de sonido:"), self.sound_combo)
+        layout.addRow(self.tr("Salida de audio:"), self.audio_driver_combo)
+        layout.addRow(self.sound_hint)
+        return tab
+
+    def _build_network_tab(self) -> QWidget:
+        tab = QWidget()
+        self.network_combo = QComboBox()
+        self.network_combo.addItem(self.tr("NAT (modo usuario)"), "user")
+        self.network_combo.addItem(
+            self.tr("Adaptador puente (misma red que el host)"), "bridge"
+        )
+        self.network_combo.addItem(self.tr("Sin red"), "none")
+        self.network_combo.currentIndexChanged.connect(self._refresh_network)
+
+        self.bridge_combo = QComboBox()
+        self.bridge_combo.setEditable(True)
+        try:
+            bridges = qemu.list_bridges()
+        except OSError:
+            bridges = []
+        for bridge in bridges:
+            self.bridge_combo.addItem(bridge)
+        if not bridges:
+            self.bridge_combo.addItem(qemu.NETWORK_BRIDGE)
+
+        self.ssh_port_spin = QSpinBox()
+        self.ssh_port_spin.setRange(0, 65535)
+        self.ssh_port_spin.setSpecialValueText(self.tr("Desactivado"))
+        self.ssh_port_spin.valueChanged.connect(self._refresh_network)
+
+        self.nic_combo = QComboBox()
+        for value, label in (
+            ("virtio-net", self.tr("virtio-net (recomendado)")),
+            ("e1000", self.tr("e1000 (Intel)")),
+            ("rtl8139", self.tr("rtl8139 (Realtek, SO antiguos)")),
+            ("ne2k_pci", self.tr("ne2k_pci (NE2000, SO antiguos)")),
+        ):
+            self.nic_combo.addItem(label, value)
+
+        bridge_note = QLabel(
+            self.tr(
+                "Puente: la VM toma una IP del mismo rango que el host "
+                "(requiere el puente creado y qemu-bridge-helper con permisos)."
+            )
+        )
+        bridge_note.setWordWrap(True)
+        bridge_note.setObjectName("EmptyLabel")
+
+        self.network_hint = QLabel()
+        self.network_hint.setWordWrap(True)
+        self.network_hint.setObjectName("EmptyLabel")
+
+        layout = QFormLayout(tab)
+        layout.addRow(self.tr("Modo de red:"), self.network_combo)
+        layout.addRow(self.tr("Puente:"), self.bridge_combo)
+        layout.addRow(bridge_note)
+        layout.addRow(self.tr("Puerto SSH en el host:"), self.ssh_port_spin)
+        layout.addRow(self.tr("Tarjeta de red:"), self.nic_combo)
+        layout.addRow(self.network_hint)
+        return tab
+
+    def _build_display_tab(self) -> QWidget:
+        tab = QWidget()
+        self.video_combo = QComboBox()
+        self._refresh_video()
+        layout = QFormLayout(tab)
+        layout.addRow(self.tr("Modelo de vídeo:"), self.video_combo)
+        return tab
+
+    # -- carga y refresco -------------------------------------------------- #
+    @staticmethod
+    def _select(combo: QComboBox, value: str) -> None:
+        index = combo.findData(value)
+        if index >= 0:
+            combo.setCurrentIndex(index)
+
+    def _load(self, vm: models.VMConfig) -> None:
+        self.name_edit.setText(vm.name)
+        self.iso_edit.setText(vm.iso_path or "")
+        self.notes_edit.setPlainText(vm.notes)
+        self.ram_spin.setValue(
+            max(models.MIN_RAM_MB, min(vm.ram_mb, self.ram_spin.maximum()))
+        )
+        self.cpu_spin.setValue(
+            max(1, min(vm.vcpus, self.cpu_spin.maximum()))
+        )
+        self._select(self.arch_combo, vm.arch)
+        self._refresh_machine()
+        self._refresh_video()
+        self._select(self.machine_combo, vm.machine or "auto")
+        self._select(self.boot_combo, vm.boot_order)
+        self._select(self.video_combo, vm.video)
+        self._select(self.sound_combo, vm.sound)
+        self._select(self.audio_driver_combo, vm.audio_driver)
+        self._select(self.network_combo, vm.network)
+        if vm.bridge_name:
+            self.bridge_combo.setEditText(vm.bridge_name)
+        elif self.bridge_combo.count() > 0:
+            self.bridge_combo.setEditText(qemu.NETWORK_BRIDGE)
+        self.ssh_port_spin.setValue(max(0, min(vm.ssh_port, 65535)))
+        self._select(self.nic_combo, vm.nic)
+        self.disk_path_edit.setText(str(vm.resolved_disk_path()))
+        self.disk_spin.setValue(
+            max(models.MIN_DISK_GB, min(vm.disk_gb, models.MAX_DISK_GB))
+        )
+        self._refresh_network()
+        self._refresh_sound_hint()
+
+    def _refresh_machine(self) -> None:
+        arch = str(self.arch_combo.currentData())
+        previous = self.machine_combo.currentData()
+        labels = {
+            "q35": self.tr("q35 (moderna, ICH9)"),
+            "pc": self.tr("pc (i440FX, para SO clásicos)"),
+            "virt": self.tr("virt"),
+        }
+        self.machine_combo.blockSignals(True)
+        self.machine_combo.clear()
+        self.machine_combo.addItem(self.tr("Automática (recomendada)"), "auto")
+        for machine in models.MACHINES_BY_ARCH.get(arch, ()):
+            self.machine_combo.addItem(labels.get(machine, machine), machine)
+        index = self.machine_combo.findData(previous) if previous else -1
+        self.machine_combo.setCurrentIndex(max(0, index))
+        self.machine_combo.blockSignals(False)
+
+    def _refresh_video(self) -> None:
+        arch = str(self.arch_combo.currentData())
+        previous = self.video_combo.currentData() if hasattr(self, "video_combo") else None
+        labels = {
+            "virtio-vga": self.tr("virtio-vga (recomendado)"),
+            "virtio-gpu": self.tr("virtio-gpu"),
+            "std": self.tr("VGA estándar"),
+        }
+        self.video_combo.blockSignals(True)
+        self.video_combo.clear()
+        for model in models.VIDEO_MODELS_BY_ARCH.get(arch, ()):
+            self.video_combo.addItem(labels[model], model)
+        index = self.video_combo.findData(previous) if previous else -1
+        if index < 0:
+            index = self.video_combo.findData(models.default_video_for(arch))
+        self.video_combo.setCurrentIndex(max(0, index))
+        self.video_combo.blockSignals(False)
+
+    def _refresh_network(self) -> None:
+        network = str(self.network_combo.currentData())
+        self.bridge_combo.setEnabled(network == "bridge")
+        self.ssh_port_spin.setEnabled(network == "user")
+        self.nic_combo.setEnabled(network != "none")
+        if network == "user" and self.ssh_port_spin.value() > 0:
+            self.network_hint.setText(
+                self.tr("Desde el host: ssh -p {port} usuario@127.0.0.1").format(
+                    port=self.ssh_port_spin.value()
+                )
+            )
+        elif network == "user":
+            self.network_hint.setText(
+                self.tr(
+                    "NAT: la VM sale a Internet. Indica un puerto para entrar "
+                    "por SSH desde el host (p. ej. 2222)."
+                )
+            )
+        elif network == "bridge":
+            self.network_hint.setText(
+                self.tr(
+                    "La VM comparte la red del host y obtiene una IP de tu rango."
+                )
+            )
+        else:
+            self.network_hint.setText(self.tr("Sin red."))
+
+    def _refresh_sound_hint(self) -> None:
+        sound = str(self.sound_combo.currentData())
+        if sound == "sb16":
+            self.sound_hint.setText(
+                self.tr(
+                    "Sound Blaster 16 (ISA) requiere el tipo de máquina «pc» "
+                    "(i440FX) en la pestaña Sistema."
+                )
+            )
+        elif sound == "none":
+            self.sound_hint.setText(self.tr("La VM no tendrá tarjeta de sonido."))
+        else:
+            self.sound_hint.setText(
+                self.tr(
+                    "Se añade la tarjeta y la salida de audio elegida. "
+                    "El invitado necesita sus controladores."
+                )
+            )
+
+    def _update_disk_state(self) -> None:
+        path_text = self.disk_path_edit.text().strip()
+        exists = bool(path_text) and Path(path_text).expanduser().is_file()
+        self.disk_spin.setEnabled(not exists)
+        self.disk_hint.setText(
+            self.tr(
+                "El disco ya existe: el tamaño no se cambia aquí."
+            )
+            if exists
+            else self.tr(
+                "El disco se creará al arrancar con el tamaño indicado."
+            )
+        )
+
+    def _pick_iso(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            self.tr("Seleccionar imagen ISO"),
+            str(Path.home()),
+            self.tr("Imágenes ISO (*.iso);;Todos los ficheros (*)"),
+        )
+        if path:
+            self.iso_edit.setText(path)
+
+    def _pick_disk(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            self.tr("Seleccionar disco virtual"),
+            str(Path.home()),
+            self.tr("Discos qcow2 (*.qcow2 *.img);;Todos los ficheros (*)"),
+        )
+        if path:
+            self.disk_path_edit.setText(path)
+
+    # -- guardar ----------------------------------------------------------- #
+    def _build_config(self) -> models.VMConfig:
+        network = str(self.network_combo.currentData())
+        return self.existing.copy_with(
+            name=self.name_edit.text().strip() or "vm",
+            iso_path=self.iso_edit.text().strip() or None,
+            notes=self.notes_edit.toPlainText(),
+            ram_mb=self.ram_spin.value(),
+            vcpus=self.cpu_spin.value(),
+            arch=str(self.arch_combo.currentData()),
+            machine=str(self.machine_combo.currentData()),
+            boot_order=str(self.boot_combo.currentData()),
+            video=str(self.video_combo.currentData()),
+            disk_gb=self.disk_spin.value(),
+            disk_path=self.disk_path_edit.text().strip()
+            or self.existing.disk_path,
+            sound=str(self.sound_combo.currentData()),
+            audio_driver=str(self.audio_driver_combo.currentData()),
+            network=network,
+            bridge_name=self.bridge_combo.currentText().strip(),
+            ssh_port=self.ssh_port_spin.value() if network == "user" else 0,
+            nic=str(self.nic_combo.currentData()),
+        )
+
+    def accept(self) -> None:
+        config = self._build_config()
+        errors = config.validate(
+            ram_max_mb=self.host.effective_ram_max_mb,
+            cores_max=self.host.effective_cores_max,
+            existing_names=self.store.names(exclude_id=self.existing.id),
             check_paths=True,
         )
         if errors:
@@ -1431,6 +1890,9 @@ class MainWindow(QMainWindow):
             ("disk_path", "Fichero de disco"),
             ("iso", "ISO de instalación"),
             ("network", "Red"),
+            ("nic", "Tarjeta de red"),
+            ("sound", "Sonido"),
+            ("machine", "Tipo de máquina"),
             ("video", "Vídeo"),
             ("boot", "Arranque"),
             ("created", "Creada"),
@@ -1669,6 +2131,19 @@ class MainWindow(QMainWindow):
             "bridge": self.tr("Puente (bridge)"),
             "none": self.tr("Sin red"),
         }.get(vm.network, vm.network)
+        if vm.network == "user" and vm.ssh_port:
+            network += self.tr(" · SSH 127.0.0.1:{port}→22").format(
+                port=vm.ssh_port
+            )
+        elif vm.network == "bridge":
+            network += f" ({vm.bridge_name or qemu.NETWORK_BRIDGE})"
+        sound = {
+            "none": "—",
+            "ac97": "AC97",
+            "hda": "Intel HD Audio",
+            "es1370": "ES1370",
+            "sb16": "Sound Blaster 16",
+        }.get(vm.sound, vm.sound)
         boot = {
             "disk": self.tr("Disco duro"),
             "cdrom": self.tr("CD/ISO"),
@@ -1689,6 +2164,9 @@ class MainWindow(QMainWindow):
             "disk_path": str(vm.resolved_disk_path()),
             "iso": vm.iso_path or "—",
             "network": network,
+            "nic": vm.nic,
+            "sound": sound,
+            "machine": vm.resolved_machine(),
             "video": vm.video,
             "boot": boot,
             "created": vm.created_at,
@@ -1714,10 +2192,10 @@ class MainWindow(QMainWindow):
                 5000,
             )
             return
-        wizard = VMWizard(self.store, self.host, self, existing=vm)
-        if wizard.exec() == QWizard.DialogCode.Accepted and wizard.result_config:
+        dialog = VMSettingsDialog(self.store, self.host, self, existing=vm)
+        if dialog.exec() == QDialog.DialogCode.Accepted and dialog.result_config:
             self.refresh()
-            self._select_id(wizard.result_config.id)
+            self._select_id(dialog.result_config.id)
 
     def import_disk(self) -> None:
         dialog = ImportDiskDialog(self.store, self.host, self)
