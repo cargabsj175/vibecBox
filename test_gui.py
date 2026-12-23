@@ -651,6 +651,78 @@ def main(argv: list[str] | None = None) -> int:
         )
         store.delete(arch_loaded.id)
 
+        # Asistente con plantilla de SO clásico (Windows 95) y límites.
+        tpl_wizard = gui.VMWizard(store, host, window)
+        tpl_page = tpl_wizard.name_page
+        win95_index = tpl_page.template_combo.findData("windows-95")
+        tpl_page.template_combo.setCurrentIndex(win95_index)
+        tpl_res = tpl_wizard.resources_page
+        tpl_sto = tpl_wizard.storage_page
+        tpl_con = tpl_wizard.connection_page
+        expected_ram_max = min(512, host.effective_ram_max_mb)
+        check(
+            OK
+            if win95_index >= 0
+            and tpl_res.ram_spin.value() == 128
+            and tpl_res.ram_spin.maximum() == expected_ram_max
+            and tpl_res.cpu_spin.maximum() == 1
+            and tpl_res.cpu_model.currentData() == "pentium"
+            and tpl_sto.disk_spin.value() == 2
+            and tpl_sto.disk_spin.maximum() == 2
+            and tpl_sto.bus_combo.currentData() == "ide"
+            and tpl_con.machine.currentData() == "pc"
+            and tpl_con.sound.currentData() == "sb16"
+            and tpl_con.nic.currentData() == "ne2k_pci"
+            and tpl_con.video.currentData() == "std"
+            and not tpl_con.acpi_chk.isChecked()
+            and not tpl_con.usb_tablet_chk.isChecked()
+            and tpl_con.rtc_chk.isChecked()
+            else FAIL,
+            "Plantilla en asistente",
+            f"RAM {tpl_res.ram_spin.value()}/{tpl_res.ram_spin.maximum()} MB · "
+            f"disco {tpl_sto.disk_spin.value()}/{tpl_sto.disk_spin.maximum()} GB",
+        )
+        tpl_page.name_edit.setText("Windows 95 de prueba")
+        tpl_config = tpl_wizard._build_config()
+        tpl_errors = tpl_config.validate(
+            ram_max_mb=host.effective_ram_max_mb,
+            cores_max=host.effective_cores_max,
+        )
+        check(
+            OK
+            if tpl_config.template == "windows-95"
+            and tpl_config.arch == "x86_64"
+            and tpl_config.disk_bus == "ide"
+            and tpl_config.cpu == "pentium"
+            and not tpl_errors
+            else FAIL,
+            "VM desde plantilla válida",
+            "sin errores" if not tpl_errors else "; ".join(tpl_errors),
+        )
+        store.save(tpl_config)
+        tpl_settings = gui.VMSettingsDialog(
+            store, host, window, existing=tpl_config
+        )
+        check(
+            OK
+            if tpl_settings.ram_spin.value() == 128
+            and tpl_settings.ram_spin.maximum() == expected_ram_max
+            and tpl_settings.disk_spin.maximum() == 2
+            and tpl_settings.cpu_spin.maximum() == 1
+            and tpl_settings.cpu_combo.currentData() == "pentium"
+            and tpl_settings.disk_bus_combo.currentData() == "ide"
+            and tpl_settings.machine_combo.currentData() == "pc"
+            and not tpl_settings.acpi_cb.isChecked()
+            and not tpl_settings.usb_tablet_cb.isChecked()
+            and tpl_settings.rtc_cb.isChecked()
+            else FAIL,
+            "Límites de plantilla en configuración",
+            f"RAM máx {tpl_settings.ram_spin.maximum()} MB · "
+            f"disco máx {tpl_settings.disk_spin.maximum()} GB",
+        )
+        tpl_settings.deleteLater()
+        store.delete(tpl_config.id)
+
         # Un plan inválido no debe escapar del slot ni dejar disco creado.
         broken_host = gui.HostInfo(
             ram_max_mb=4096,

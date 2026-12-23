@@ -95,6 +95,7 @@ except ModuleNotFoundError as exc:  # pragma: no cover - depende del entorno
 import models
 import qemu
 import runner
+import templates as templates_mod
 import vibecBox_core as core
 
 LOG = logging.getLogger(__name__)
@@ -280,6 +281,21 @@ class NamePage(QWizardPage):
         self.name_edit.setMaxLength(models.MAX_NAME_LENGTH)
         self.name_edit.textChanged.connect(self._refresh)
 
+        self.templates = templates_mod.load_templates()
+        self.template_combo = QComboBox()
+        self.template_combo.addItem(self.tr("Ninguna (configurar a mano)"), "")
+        for template in self.templates:
+            self.template_combo.addItem(template.name, template.id)
+        self.template_note = QLabel(
+            self.tr(
+                "Elige una plantilla para rellenar los valores de un SO conocido "
+                "(Windows 3.x, 95, 98 o las tuyas)."
+            )
+        )
+        self.template_note.setWordWrap(True)
+        self.template_note.setObjectName("EmptyLabel")
+        self.template_combo.currentIndexChanged.connect(self._template_changed)
+
         self.iso_edit = QLineEdit()
         self.iso_edit.setPlaceholderText(
             self.tr("Sin ISO (arranque desde disco)")
@@ -302,9 +318,28 @@ class NamePage(QWizardPage):
 
         layout = QFormLayout(self)
         layout.addRow(self.tr("Nombre:"), self.name_edit)
+        layout.addRow(self.tr("Plantilla:"), self.template_combo)
+        layout.addRow(self.template_note)
         layout.addRow(self.tr("Imagen ISO:"), iso_row)
         layout.addRow(self.hint)
         self._refresh()
+
+    def current_template(self) -> templates_mod.Template | None:
+        template_id = str(self.template_combo.currentData() or "")
+        for template in self.templates:
+            if template.id == template_id:
+                return template
+        return None
+
+    def _template_changed(self, _index: int) -> None:
+        template = self.current_template()
+        if template is None:
+            self.template_note.setText(self.tr("Configuración manual."))
+        else:
+            self.template_note.setText(
+                f"{template.description}\n{template.limits_text()}"
+            )
+        self._wizard.apply_template(template)
 
     def _pick_iso(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -387,6 +422,22 @@ class ResourcesPage(QWizardPage):
         self.cpu_spin.setValue(min(2, cores_max))
         self.cpu_spin.setSuffix(self.tr(" vCPU"))
 
+        self.cpu_model = QComboBox()
+        self.cpu_model.addItem(
+            self.tr("Automática (host con KVM o max con TCG)"), "auto"
+        )
+        for value, label in (
+            ("486", self.tr("486 (clásica, TCG)")),
+            ("pentium", self.tr("Pentium (clásica, TCG)")),
+            ("pentium2", self.tr("Pentium II (TCG)")),
+            ("pentium3", self.tr("Pentium III (TCG)")),
+            (
+                "qemu32",
+                self.tr("qemu32 (Pentium Pro genérico, TCG)"),
+            ),
+        ):
+            self.cpu_model.addItem(label, value)
+
         self.ram_range = QLabel(
             self.tr("Disponible en el host: {ram} MB ({gib:.1f} GiB).").format(
                 ram=ram_max, gib=ram_max / 1024
@@ -428,8 +479,14 @@ class ResourcesPage(QWizardPage):
         layout.addRow(self.ram_range)
         layout.addRow(self.tr("Procesadores:"), self.cpu_spin)
         layout.addRow(self.cpu_range)
+        layout.addRow(self.tr("CPU:"), self.cpu_model)
         if self.warning is not None:
             layout.addRow(self.warning)
+
+    def set_limits(self, ram_min: int, ram_max: int, vcpus_max: int) -> None:
+        """Ajusta los rangos de RAM y vCPU (plantilla o host)."""
+        self.ram_spin.setRange(ram_min, max(ram_min, ram_max))
+        self.cpu_spin.setRange(1, max(1, vcpus_max))
 
     def isComplete(self) -> bool:
         return True
@@ -452,6 +509,10 @@ class StoragePage(QWizardPage):
         self.disk_spin.setValue(20)
         self.disk_spin.valueChanged.connect(self._update_path)
 
+        self.bus_combo = QComboBox()
+        self.bus_combo.addItem(self.tr("VirtIO (recomendado)"), "virtio")
+        self.bus_combo.addItem(self.tr("IDE (SO clásicos)"), "ide")
+
         self.path_label = QLabel()
         self.path_label.setWordWrap(True)
         self.path_label.setObjectName("ValueLabel")
@@ -461,7 +522,12 @@ class StoragePage(QWizardPage):
 
         layout = QFormLayout(self)
         layout.addRow(self.tr("Tamaño:"), self.disk_spin)
+        layout.addRow(self.tr("Bus:"), self.bus_combo)
         layout.addRow(self.tr("Fichero:"), self.path_label)
+
+    def set_limits(self, disk_min: int, disk_max: int) -> None:
+        """Ajusta el rango de tamaño de disco (plantilla o host)."""
+        self.disk_spin.setRange(disk_min, max(disk_min, disk_max))
 
     def initializePage(self) -> None:
         self._update_path()
@@ -517,15 +583,72 @@ class ConnectionPage(QWizardPage):
         self.boot.addItem(self.tr("CD/ISO"), "cdrom")
         self.boot.addItem(self.tr("Red (PXE)"), "network")
 
+        self.machine = QComboBox()
+
+        self.nic = QComboBox()
+        for value, label in (
+            ("virtio-net", self.tr("virtio-net (recomendado)")),
+            ("e1000", self.tr("e1000 (Intel)")),
+            ("rtl8139", self.tr("rtl8139 (Realtek, SO antiguos)")),
+            ("ne2k_pci", self.tr("ne2k_pci (NE2000, SO antiguos)")),
+        ):
+            self.nic.addItem(label, value)
+
+        self.sound = QComboBox()
+        for value, label in (
+            ("none", self.tr("Sin audio")),
+            ("ac97", self.tr("AC97 (Intel 82801AA)")),
+            ("hda", self.tr("Intel HD Audio (HDA)")),
+            ("es1370", self.tr("ENSONIQ ES1370")),
+            ("sb16", self.tr("Sound Blaster 16 (ISA, Windows 3.x/9x)")),
+        ):
+            self.sound.addItem(label, value)
+
+        self.acpi_chk = QCheckBox(self.tr("ACPI"))
+        self.acpi_chk.setChecked(True)
+        self.usb_tablet_chk = QCheckBox(
+            self.tr("Tablet USB (ratón absoluto)")
+        )
+        self.usb_tablet_chk.setChecked(True)
+        self.rtc_chk = QCheckBox(
+            self.tr("Reloj en hora local (Windows clásico)")
+        )
+
         self.arch.currentIndexChanged.connect(self._refresh_video)
+        self.arch.currentIndexChanged.connect(self._refresh_machine)
+        self._refresh_machine()
         self._refresh_video()
 
         layout = QFormLayout(self)
         layout.addRow(self.tr("Arquitectura:"), self.arch)
         layout.addRow(self.arch_note)
+        layout.addRow(self.tr("Tipo de máquina:"), self.machine)
         layout.addRow(self.tr("Red:"), self.network)
+        layout.addRow(self.tr("Tarjeta de red:"), self.nic)
+        layout.addRow(self.tr("Audio:"), self.sound)
         layout.addRow(self.tr("Vídeo:"), self.video)
         layout.addRow(self.tr("Arranque:"), self.boot)
+        layout.addRow(self.acpi_chk)
+        layout.addRow(self.usb_tablet_chk)
+        layout.addRow(self.rtc_chk)
+
+    def _refresh_machine(self) -> None:
+        """Ofrece solo las máquinas que la arquitectura elegida admite."""
+        arch = str(self.arch.currentData())
+        previous = self.machine.currentData()
+        labels = {
+            "q35": self.tr("q35 (moderna, ICH9)"),
+            "pc": self.tr("pc (i440FX, para SO clásicos)"),
+            "virt": self.tr("virt"),
+        }
+        self.machine.blockSignals(True)
+        self.machine.clear()
+        self.machine.addItem(self.tr("Automática (recomendada)"), "auto")
+        for machine in models.MACHINES_BY_ARCH.get(arch, ()):
+            self.machine.addItem(labels.get(machine, machine), machine)
+        index = self.machine.findData(previous) if previous else -1
+        self.machine.setCurrentIndex(max(0, index))
+        self.machine.blockSignals(False)
 
     def _refresh_video(self) -> None:
         """Ofrece solo los modelos de vídeo que la arquitectura elegida admite."""
@@ -603,23 +726,125 @@ class VMWizard(QWizard):
         if existing is not None:
             self._load(existing)
 
+    def _set_limits(
+        self, template: templates_mod.Template | None
+    ) -> None:
+        host_ram = self.host.effective_ram_max_mb
+        host_cores = self.host.effective_cores_max
+        if template is None:
+            self.resources_page.set_limits(
+                models.MIN_RAM_MB, host_ram, host_cores
+            )
+            self.storage_page.set_limits(
+                models.MIN_DISK_GB, models.MAX_DISK_GB
+            )
+            return
+        ram_lo = max(models.MIN_RAM_MB, template.ram_min_mb)
+        ram_hi = (
+            min(host_ram, template.ram_max_mb)
+            if template.ram_max_mb
+            else host_ram
+        )
+        vcpus_max = (
+            min(host_cores, template.vcpus_max)
+            if template.vcpus_max
+            else host_cores
+        )
+        self.resources_page.set_limits(ram_lo, ram_hi, vcpus_max)
+        disk_lo = max(models.MIN_DISK_GB, template.disk_min_gb)
+        disk_hi = (
+            template.disk_max_gb
+            if template.disk_max_gb
+            else models.MAX_DISK_GB
+        )
+        self.storage_page.set_limits(disk_lo, disk_hi)
+
+    def apply_template(self, template: templates_mod.Template | None) -> None:
+        """Rellena el asistente con los valores de una plantilla."""
+        self._set_limits(template)
+        if template is None:
+            return
+        config = template.build_config(name=self.current_name())
+        resources = self.resources_page
+        storage = self.storage_page
+        conn = self.connection_page
+        resources.ram_spin.setValue(
+            max(
+                resources.ram_spin.minimum(),
+                min(config.ram_mb, resources.ram_spin.maximum()),
+            )
+        )
+        resources.cpu_spin.setValue(
+            max(
+                1,
+                min(config.vcpus, resources.cpu_spin.maximum()),
+            )
+        )
+        self._select(resources.cpu_model, config.cpu)
+        storage.disk_spin.setValue(
+            max(
+                storage.disk_spin.minimum(),
+                min(config.disk_gb, storage.disk_spin.maximum()),
+            )
+        )
+        self._select(storage.bus_combo, config.disk_bus)
+        self._select(conn.arch, config.arch)
+        conn._refresh_machine()
+        conn._refresh_video()
+        self._select(conn.machine, config.machine)
+        self._select(conn.network, config.network)
+        self._select(conn.nic, config.nic)
+        self._select(conn.sound, config.sound)
+        self._select(conn.video, config.video)
+        self._select(conn.boot, config.boot_order)
+        conn.acpi_chk.setChecked(config.acpi)
+        conn.usb_tablet_chk.setChecked(config.usb_tablet)
+        conn.rtc_chk.setChecked(config.rtc_localtime)
+
     def _load(self, vm: models.VMConfig) -> None:
-        ram_max = self.host.effective_ram_max_mb
-        cores_max = self.host.effective_cores_max
+        template = templates_mod.get_template(vm.template)
+        self._set_limits(template)
         self.name_page.name_edit.setText(vm.name)
         self.name_page.iso_edit.setText(vm.iso_path or "")
+        self.name_page.template_combo.blockSignals(True)
+        self._select(
+            self.name_page.template_combo, vm.template or ""
+        )
+        self.name_page.template_combo.blockSignals(False)
         self.resources_page.ram_spin.setValue(
-            max(models.MIN_RAM_MB, min(vm.ram_mb, ram_max))
+            max(
+                self.resources_page.ram_spin.minimum(),
+                min(vm.ram_mb, self.resources_page.ram_spin.maximum()),
+            )
         )
-        self.resources_page.cpu_spin.setValue(max(1, min(vm.vcpus, cores_max)))
+        self.resources_page.cpu_spin.setValue(
+            max(
+                1,
+                min(vm.vcpus, self.resources_page.cpu_spin.maximum()),
+            )
+        )
+        self._select(self.resources_page.cpu_model, vm.cpu)
         self.storage_page.disk_spin.setValue(
-            max(models.MIN_DISK_GB, min(vm.disk_gb, models.MAX_DISK_GB))
+            max(
+                self.storage_page.disk_spin.minimum(),
+                min(vm.disk_gb, self.storage_page.disk_spin.maximum()),
+            )
         )
+        self._select(self.storage_page.bus_combo, vm.disk_bus)
         self._select(self.connection_page.arch, vm.arch)
+        self.connection_page._refresh_machine()
         self.connection_page._refresh_video()
+        self._select(
+            self.connection_page.machine, vm.machine or "auto"
+        )
         self._select(self.connection_page.network, vm.network)
+        self._select(self.connection_page.nic, vm.nic)
+        self._select(self.connection_page.sound, vm.sound)
         self._select(self.connection_page.video, vm.video)
         self._select(self.connection_page.boot, vm.boot_order)
+        self.connection_page.acpi_chk.setChecked(vm.acpi)
+        self.connection_page.usb_tablet_chk.setChecked(vm.usb_tablet)
+        self.connection_page.rtc_chk.setChecked(vm.rtc_localtime)
 
     @staticmethod
     def _select(combo: QComboBox, value: str) -> None:
@@ -648,7 +873,16 @@ class VMWizard(QWizard):
             disk_path=disk_path,
             iso_path=iso,
             arch=str(self.connection_page.arch.currentData()),
+            machine=str(self.connection_page.machine.currentData()),
             network=str(self.connection_page.network.currentData()),
+            nic=str(self.connection_page.nic.currentData()),
+            sound=str(self.connection_page.sound.currentData()),
+            disk_bus=str(self.storage_page.bus_combo.currentData()),
+            cpu=str(self.resources_page.cpu_model.currentData()),
+            acpi=self.connection_page.acpi_chk.isChecked(),
+            usb_tablet=self.connection_page.usb_tablet_chk.isChecked(),
+            rtc_localtime=self.connection_page.rtc_chk.isChecked(),
+            template=str(self.name_page.template_combo.currentData() or ""),
             video=str(self.connection_page.video.currentData()),
             boot_order=str(self.connection_page.boot.currentData()),
         )
@@ -723,7 +957,43 @@ class VMSettingsDialog(QDialog):
         layout.addWidget(self.tabs, 1)
         layout.addWidget(buttons)
 
+        self._apply_template_limits()
         self._load(self.existing)
+
+    def _apply_template_limits(self) -> None:
+        """Ajusta los rangos de la ventana a la plantilla de la VM."""
+        template = templates_mod.get_template(self.existing.template)
+        host_ram = self.host.effective_ram_max_mb
+        host_cores = self.host.effective_cores_max
+        if template is None:
+            self.template_label.setText(self.tr("Configuración manual"))
+            self.ram_spin.setRange(models.MIN_RAM_MB, host_ram)
+            self.cpu_spin.setRange(1, host_cores)
+            self.disk_spin.setRange(models.MIN_DISK_GB, models.MAX_DISK_GB)
+            return
+        self.template_label.setText(
+            f"{template.name} · {template.limits_text()}"
+        )
+        ram_lo = max(models.MIN_RAM_MB, template.ram_min_mb)
+        ram_hi = (
+            min(host_ram, template.ram_max_mb)
+            if template.ram_max_mb
+            else host_ram
+        )
+        self.ram_spin.setRange(ram_lo, max(ram_lo, ram_hi))
+        vcpus_max = (
+            min(host_cores, template.vcpus_max)
+            if template.vcpus_max
+            else host_cores
+        )
+        self.cpu_spin.setRange(1, max(1, vcpus_max))
+        disk_lo = max(models.MIN_DISK_GB, template.disk_min_gb)
+        disk_hi = (
+            template.disk_max_gb
+            if template.disk_max_gb
+            else models.MAX_DISK_GB
+        )
+        self.disk_spin.setRange(disk_lo, max(disk_lo, disk_hi))
 
     # -- pestañas ---------------------------------------------------------- #
     def _build_general_tab(self) -> QWidget:
@@ -748,8 +1018,13 @@ class VMSettingsDialog(QDialog):
         self.notes_edit.setFixedHeight(80)
         self.notes_edit.setPlaceholderText(self.tr("Notas opcionales"))
 
+        self.template_label = QLabel("—")
+        self.template_label.setWordWrap(True)
+        self.template_label.setObjectName("EmptyLabel")
+
         layout = QFormLayout(tab)
         layout.addRow(self.tr("Nombre:"), self.name_edit)
+        layout.addRow(self.tr("Plantilla:"), self.template_label)
         layout.addRow(self.tr("Imagen ISO:"), iso_row)
         layout.addRow(self.tr("Notas:"), self.notes_edit)
         return tab
@@ -767,6 +1042,22 @@ class VMSettingsDialog(QDialog):
         self.cpu_spin = QSpinBox()
         self.cpu_spin.setRange(1, cores_max)
         self.cpu_spin.setSuffix(self.tr(" vCPU"))
+
+        self.cpu_combo = QComboBox()
+        self.cpu_combo.addItem(
+            self.tr("Automática (host con KVM o max con TCG)"), "auto"
+        )
+        for value, label in (
+            ("486", self.tr("486 (clásica, TCG)")),
+            ("pentium", self.tr("Pentium (clásica, TCG)")),
+            ("pentium2", self.tr("Pentium II (TCG)")),
+            ("pentium3", self.tr("Pentium III (TCG)")),
+            (
+                "qemu32",
+                self.tr("qemu32 (Pentium Pro genérico, TCG)"),
+            ),
+        ):
+            self.cpu_combo.addItem(label, value)
 
         self.arch_combo = QComboBox()
         for arch in models.ARCHES:
@@ -787,10 +1078,18 @@ class VMSettingsDialog(QDialog):
         self.boot_combo.addItem(self.tr("CD/ISO"), "cdrom")
         self.boot_combo.addItem(self.tr("Red (PXE)"), "network")
 
+        self.acpi_cb = QCheckBox(self.tr("ACPI"))
+        self.usb_tablet_cb = QCheckBox(
+            self.tr("Tablet USB (ratón absoluto)")
+        )
+        self.rtc_cb = QCheckBox(
+            self.tr("Reloj en hora local (Windows clásico)")
+        )
+
         note = QLabel(
             self.tr(
                 "pc (i440FX) añade buses ISA clásicos (p. ej. Sound Blaster 16 "
-                "para Windows 3.x/9x). Solo la arquitectura del host usa KVM."
+                "para Windows 3.x/9x). Una CPU clásica usa TCG (más lento)."
             )
         )
         note.setWordWrap(True)
@@ -799,9 +1098,13 @@ class VMSettingsDialog(QDialog):
         layout = QFormLayout(tab)
         layout.addRow(self.tr("Memoria RAM:"), self.ram_spin)
         layout.addRow(self.tr("Procesadores:"), self.cpu_spin)
+        layout.addRow(self.tr("CPU:"), self.cpu_combo)
         layout.addRow(self.tr("Arquitectura:"), self.arch_combo)
         layout.addRow(self.tr("Tipo de máquina:"), self.machine_combo)
         layout.addRow(self.tr("Arranque:"), self.boot_combo)
+        layout.addRow(self.acpi_cb)
+        layout.addRow(self.usb_tablet_cb)
+        layout.addRow(self.rtc_cb)
         layout.addRow(note)
         return tab
 
@@ -819,6 +1122,12 @@ class VMSettingsDialog(QDialog):
         self.disk_spin.setRange(models.MIN_DISK_GB, models.MAX_DISK_GB)
         self.disk_spin.setSuffix(self.tr(" GB"))
 
+        self.disk_bus_combo = QComboBox()
+        self.disk_bus_combo.addItem(
+            self.tr("VirtIO (recomendado)"), "virtio"
+        )
+        self.disk_bus_combo.addItem(self.tr("IDE (SO clásicos)"), "ide")
+
         self.disk_hint = QLabel()
         self.disk_hint.setWordWrap(True)
         self.disk_hint.setObjectName("EmptyLabel")
@@ -826,6 +1135,7 @@ class VMSettingsDialog(QDialog):
         layout = QFormLayout(tab)
         layout.addRow(self.tr("Fichero de disco:"), path_row)
         layout.addRow(self.tr("Tamaño:"), self.disk_spin)
+        layout.addRow(self.tr("Bus:"), self.disk_bus_combo)
         layout.addRow(self.disk_hint)
         return tab
 
@@ -954,6 +1264,10 @@ class VMSettingsDialog(QDialog):
         self._refresh_machine()
         self._refresh_video()
         self._select(self.machine_combo, vm.machine or "auto")
+        self._select(self.cpu_combo, vm.cpu)
+        self.acpi_cb.setChecked(vm.acpi)
+        self.usb_tablet_cb.setChecked(vm.usb_tablet)
+        self.rtc_cb.setChecked(vm.rtc_localtime)
         self._select(self.boot_combo, vm.boot_order)
         self._select(self.video_combo, vm.video)
         self._select(self.sound_combo, vm.sound)
@@ -967,8 +1281,12 @@ class VMSettingsDialog(QDialog):
         self._select(self.nic_combo, vm.nic)
         self.disk_path_edit.setText(str(vm.resolved_disk_path()))
         self.disk_spin.setValue(
-            max(models.MIN_DISK_GB, min(vm.disk_gb, models.MAX_DISK_GB))
+            max(
+                self.disk_spin.minimum(),
+                min(vm.disk_gb, self.disk_spin.maximum()),
+            )
         )
+        self._select(self.disk_bus_combo, vm.disk_bus)
         self._refresh_network()
         self._refresh_sound_hint()
 
@@ -1103,6 +1421,11 @@ class VMSettingsDialog(QDialog):
             disk_gb=self.disk_spin.value(),
             disk_path=self.disk_path_edit.text().strip()
             or self.existing.disk_path,
+            disk_bus=str(self.disk_bus_combo.currentData()),
+            cpu=str(self.cpu_combo.currentData()),
+            acpi=self.acpi_cb.isChecked(),
+            usb_tablet=self.usb_tablet_cb.isChecked(),
+            rtc_localtime=self.rtc_cb.isChecked(),
             sound=str(self.sound_combo.currentData()),
             audio_driver=str(self.audio_driver_combo.currentData()),
             network=network,
@@ -1893,6 +2216,8 @@ class MainWindow(QMainWindow):
             ("nic", "Tarjeta de red"),
             ("sound", "Sonido"),
             ("machine", "Tipo de máquina"),
+            ("cpu", "CPU"),
+            ("template", "Plantilla"),
             ("video", "Vídeo"),
             ("boot", "Arranque"),
             ("created", "Creada"),
@@ -2144,6 +2469,12 @@ class MainWindow(QMainWindow):
             "es1370": "ES1370",
             "sb16": "Sound Blaster 16",
         }.get(vm.sound, vm.sound)
+        template = templates_mod.get_template(vm.template)
+        cpu_label = (
+            self.tr("Automática")
+            if vm.cpu == "auto"
+            else self.tr("{cpu} (TCG)").format(cpu=vm.cpu)
+        )
         boot = {
             "disk": self.tr("Disco duro"),
             "cdrom": self.tr("CD/ISO"),
@@ -2167,6 +2498,8 @@ class MainWindow(QMainWindow):
             "nic": vm.nic,
             "sound": sound,
             "machine": vm.resolved_machine(),
+            "cpu": cpu_label,
+            "template": template.name if template else "—",
             "video": vm.video,
             "boot": boot,
             "created": vm.created_at,
