@@ -1,0 +1,61 @@
+# Plantillas de vibecBox
+
+Las plantillas rellenan los valores de una máquina virtual nueva desde el
+asistente «Nueva máquina virtual». Vienen tres plantillas para sistemas
+clásicos:
+
+- `windows-3x.ini` — Windows 3.1 / 3.11
+- `windows-95.ini` — Windows 95
+- `windows-98.ini` — Windows 98
+
+## Crear tu propia plantilla
+
+1. Copia uno de los ficheros `.ini` de esta carpeta.
+2. Cámbialo con un editor de texto.
+3. Guárdalo en `~/.local/share/vibecBox/templates/` con otro nombre `.ini`.
+4. Abre vibecBox y elige la plantilla en el asistente.
+
+También puedes usar otra carpeta con la variable de entorno
+`VIBECBOX_TEMPLATES=/ruta/a/mis/plantillas`. Si ajustas la variable, vibecBox
+lee solo esa carpeta (separada por `:` si hay varias).
+
+## Qué significa cada apartado
+
+`[plantilla]`:
+
+| Clave | Significado |
+|---|---|
+| `id` | Nombre corto en minúsculas, sin espacios (se guarda en la VM). |
+| `nombre` | Nombre que aparece en la lista del asistente. |
+| `descripcion` | Texto de ayuda que se muestra al elegir la plantilla. |
+
+`[limites]` (opcional):
+
+| Clave | Significado |
+|---|---|
+| `ram_min_mb` / `ram_max_mb` | Mínimo y máximo de RAM en MB. |
+| `vcpus_max` | Máximo de procesadores virtuales. |
+| `disco_min_gb` / `disco_max_gb` | Mínimo y máximo de disco en GB. |
+
+`[maquina]` (solo hace falta escribir lo que quieras cambiar):
+
+| Clave | Valores |
+|---|---|
+| `ram_mb`, `vcpus`, `disco_gb` | Números enteros. |
+| `arch` | `x86_64`, `aarch64` o `riscv64`. |
+| `machine` | `auto`, `q35`, `pc` (para SO clásicos) o `virt`. |
+| `cpu` | `auto`, `486`, `pentium`, `pentium2`, `pentium3` o `qemu32`. Una CPU clásica usa TCG (más lenta, pero compatible). |
+| `disk_bus` | `virtio` (moderno) o `ide` (SO clásicos). |
+| `acpi` | `si` o `no`. |
+| `usb_tablet` | `si` o `no` (el ratón USB necesita drivers en SO antiguos). |
+| `rtc_localtime` | `si` pon el reloj en hora local (Windows lo espera); `no` usa UTC. |
+| `sound` | `none`, `ac97`, `hda`, `es1370` o `sb16`. `sb16` exige `machine = pc` y `arch = x86_64`. |
+| `audio_driver` | Vacío (automático), `none`, `pipewire`, `alsa`, `sdl`, `oss`, `jack` o `dbus`. |
+| `nic` | `virtio-net`, `e1000`, `rtl8139` o `ne2k_pci`. |
+| `network` | `user` (NAT), `bridge` (misma red que el host) o `none`. |
+| `video` | `virtio-vga`, `virtio-gpu` o `std` (VGA clásica). |
+| `boot_order` | `disk`, `cdrom` o `network`. |
+| `notes` | Notas libres para la máquina. |
+
+Si una plantilla tiene un error, vibecBox la ignora y escribe el motivo en el
+log (`~/.local/share/vibecBox/vibecBox.log`).

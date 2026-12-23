@@ -24,9 +24,20 @@ install_data(
     'models.py',
     'qemu.py',
     'runner.py',
+    'templates.py',
     'requirements.txt',
   ),
   install_dir: get_option('datadir') / 'vibecBox',
+)
+
+install_data(
+  files(
+    'templates/windows-3x.ini',
+    'templates/windows-95.ini',
+    'templates/windows-98.ini',
+    'templates/README.md',
+  ),
+  install_dir: get_option('datadir') / 'vibecBox' / 'templates',
 )
 
 install_data(

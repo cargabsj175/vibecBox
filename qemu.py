@@ -277,6 +277,18 @@ def plan_launch(
         raise QemuConfigError(
             "Sound Blaster 16 (ISA) necesita x86_64 y la máquina «pc» (i440FX)."
         )
+    if vm.disk_bus not in models.DISK_BUSES:
+        raise QemuConfigError(f"Bus de disco no soportado: {vm.disk_bus!r}")
+    if vm.disk_bus == "ide" and arch != "x86_64":
+        raise QemuConfigError(
+            "El bus de disco IDE solo está disponible en x86_64."
+        )
+    if vm.cpu not in models.CPU_MODELS:
+        raise QemuConfigError(f"CPU no soportada: {vm.cpu!r}")
+    if vm.cpu != "auto" and arch != "x86_64":
+        raise QemuConfigError(
+            f"La CPU clásica {vm.cpu!r} solo está disponible en x86_64."
+        )
 
     program = qemu_path or core.require_binary(core.qemu_binary_for(arch))
     managed = _is_managed(program)
@@ -284,21 +296,34 @@ def plan_launch(
 
     host_arch = core.host_arch()
     kvm_host = core.check_kvm() if kvm_available is None else kvm_available
+    # Las CPU clásicas (486/Pentium) se emulan con TCG; KVM no las acelera.
+    classic_cpu = vm.cpu != "auto"
     # KVM solo acelera invitados de la misma arquitectura que el host.
-    kvm = bool(kvm_host) and arch == host_arch
+    kvm = bool(kvm_host) and arch == host_arch and not classic_cpu
     warnings: list[str] = []
+
+    machine_arg = machine
+    if arch == "x86_64" and not vm.acpi:
+        # QEMU moderno quitó -no-acpi: ahora es una propiedad de la máquina.
+        machine_arg = f"{machine},acpi=off"
 
     accel = "kvm" if kvm else "tcg"
     args: list[str] = [
         "-name",
         vm.name,
         "-machine",
-        machine,
+        machine_arg,
         "-accel",
         accel,
     ]
 
-    if kvm:
+    if classic_cpu:
+        args += ["-cpu", vm.cpu]
+        warnings.append(
+            f"CPU clásica «{vm.cpu}»: se usa TCG (emulación por software, "
+            "más lenta) aunque KVM esté disponible."
+        )
+    elif kvm:
         args += ["-cpu", "host"]
     else:
         args += ["-cpu", "max"]
@@ -342,7 +367,7 @@ def plan_launch(
 
     args += ["-smp", str(vm.vcpus), "-m", f"{vm.ram_mb}M"]
 
-    # Disco principal VirtIO.
+    # Disco principal: VirtIO (moderno) o IDE (SO clásicos).
     disk = vm.resolved_disk_path()
     if check_disk and not disk.is_file():
         warnings.append(
@@ -351,11 +376,13 @@ def plan_launch(
     args += [
         "-drive",
         f"file={_escape(disk)},if=none,id=disk0,format=qcow2,cache=writeback,discard=unmap",
-        "-device",
-        "virtio-blk-pci,drive=disk0",
     ]
+    if vm.disk_bus == "ide":
+        args += ["-device", "ide-hd,drive=disk0,bus=ide.0"]
+    else:
+        args += ["-device", "virtio-blk-pci,drive=disk0"]
 
-    # ISO en un CD SCSI, que sí existe en q35 (no hay bus IDE).
+    # ISO: CD IDE en SO clásicos o CD SCSI VirtIO en el resto.
     if vm.iso_path:
         iso = Path(vm.iso_path).expanduser()
         if check_disk and not iso.is_file():
@@ -363,11 +390,19 @@ def plan_launch(
         args += [
             "-drive",
             f"file={_escape(iso)},if=none,id=cd0,media=cdrom,readonly=on,format=raw",
-            "-device",
-            "virtio-scsi-pci,id=scsi0",
-            "-device",
-            "scsi-cd,drive=cd0,bus=scsi0.0",
         ]
+        if vm.disk_bus == "ide":
+            args += ["-device", "ide-cd,drive=cd0,bus=ide.1"]
+        else:
+            args += [
+                "-device",
+                "virtio-scsi-pci,id=scsi0",
+                "-device",
+                "scsi-cd,drive=cd0,bus=scsi0.0",
+            ]
+
+    if vm.rtc_localtime:
+        args += ["-rtc", "base=localtime"]
 
     args += ["-boot", f"order={BOOT_CODES[vm.boot_order]},menu=on"]
 
@@ -426,7 +461,7 @@ def plan_launch(
         "-device",
         "virtio-rng-pci,rng=rng0",
     ]
-    if usb_tablet:
+    if usb_tablet and vm.usb_tablet:
         args += ["-device", "qemu-xhci", "-device", "usb-tablet"]
 
     # Monitor desactivado (no hay consola interactiva) y QMP opcional para

@@ -24,7 +24,7 @@ import vibecBox_core as core
 
 LOG = logging.getLogger(__name__)
 
-MIN_RAM_MB: Final[int] = 256
+MIN_RAM_MB: Final[int] = 16
 MIN_DISK_GB: Final[int] = 1
 MAX_DISK_GB: Final[int] = 4096
 MAX_NAME_LENGTH: Final[int] = 64
@@ -62,6 +62,20 @@ NIC_MODELS: Final[tuple[str, ...]] = (
     "rtl8139",
     "ne2k_pci",
 )
+# CPU clásicas: al elegir una se usa TCG (emulación por software) aunque KVM
+# esté disponible, porque KVM no emula bien estas CPU.
+CPU_MODELS: Final[tuple[str, ...]] = (
+    "auto",
+    "486",
+    "pentium",
+    "pentium2",
+    "pentium3",
+    "qemu32",
+)
+CLASSIC_CPUS: Final[tuple[str, ...]] = tuple(
+    cpu for cpu in CPU_MODELS if cpu != "auto"
+)
+DISK_BUSES: Final[tuple[str, ...]] = ("virtio", "ide")
 _BRIDGE_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9_.-]{1,15}$")
 # Modelos de vídeo que cada binario de QEMU puede crear: en aarch64 no hay
 # virtio-vga ni VGA genérico en la máquina virt (comprobado con -device help).
@@ -117,6 +131,21 @@ def slugify(name: str) -> str:
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _bool_value(value: object, default: bool) -> bool:
+    """Convierte un valor JSON o texto (si/no) a booleano."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in {"1", "yes", "y", "true", "on", "si", "sí"}:
+            return True
+        if lowered in {"0", "no", "n", "false", "off"}:
+            return False
+    return default
 
 
 def default_video_for(arch: str) -> str:
@@ -195,6 +224,12 @@ class VMConfig:
     machine: str = "auto"
     sound: str = "none"
     audio_driver: str = ""
+    disk_bus: str = "virtio"
+    cpu: str = "auto"
+    acpi: bool = True
+    usb_tablet: bool = True
+    rtc_localtime: bool = False
+    template: str = ""
     notes: str = ""
     state: VMState = VMState.STOPPED
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
@@ -277,6 +312,16 @@ class VMConfig:
             )
         if self.nic not in NIC_MODELS:
             errors.append(f"Tarjeta de red inválida: {self.nic!r}.")
+        if self.disk_bus not in DISK_BUSES:
+            errors.append(f"Bus de disco inválido: {self.disk_bus!r}.")
+        elif self.disk_bus == "ide" and self.arch != "x86_64":
+            errors.append("El bus de disco IDE solo está disponible en x86_64.")
+        if self.cpu not in CPU_MODELS:
+            errors.append(f"CPU inválida: {self.cpu!r}.")
+        elif self.cpu != "auto" and self.arch != "x86_64":
+            errors.append(
+                f"La CPU clásica {self.cpu!r} solo está disponible en x86_64."
+            )
         if not isinstance(self.ssh_port, int) or not 0 <= self.ssh_port <= 65535:
             errors.append("El puerto SSH debe estar entre 0 y 65535.")
         elif self.ssh_port and self.network != "user":
@@ -295,6 +340,47 @@ class VMConfig:
                 iso_path_errors(self.iso_path, check_paths=check_paths)
             )
 
+        if self.template:
+            template_errors = self._template_limit_errors()
+            errors.extend(template_errors)
+
+        return errors
+
+    def _template_limit_errors(self) -> list[str]:
+        """Límites de RAM, disco y vCPU de la plantilla usada (si existe)."""
+        try:
+            import templates as templates_mod
+        except ImportError:  # pragma: no cover - módulo siempre presente
+            return []
+        template = templates_mod.get_template(self.template)
+        if template is None:
+            return []
+        errors: list[str] = []
+        if template.ram_max_mb and self.ram_mb > template.ram_max_mb:
+            errors.append(
+                f"La plantilla «{template.name}» admite como máximo "
+                f"{template.ram_max_mb} MB de RAM."
+            )
+        if template.disk_max_gb and self.disk_gb > template.disk_max_gb:
+            errors.append(
+                f"La plantilla «{template.name}» admite como máximo "
+                f"{template.disk_max_gb} GB de disco."
+            )
+        if template.vcpus_max and self.vcpus > template.vcpus_max:
+            errors.append(
+                f"La plantilla «{template.name}» admite como máximo "
+                f"{template.vcpus_max} vCPU."
+            )
+        if self.ram_mb < template.ram_min_mb:
+            errors.append(
+                f"La plantilla «{template.name}» necesita al menos "
+                f"{template.ram_min_mb} MB de RAM."
+            )
+        if self.disk_gb < template.disk_min_gb:
+            errors.append(
+                f"La plantilla «{template.name}» necesita al menos "
+                f"{template.disk_min_gb} GB de disco."
+            )
         return errors
 
     def assert_valid(
@@ -335,6 +421,12 @@ class VMConfig:
             "boot_order": self.boot_order,
             "sound": self.sound,
             "audio_driver": self.audio_driver,
+            "disk_bus": self.disk_bus,
+            "cpu": self.cpu,
+            "acpi": self.acpi,
+            "usb_tablet": self.usb_tablet,
+            "rtc_localtime": self.rtc_localtime,
+            "template": self.template,
             "notes": self.notes,
             "state": self.state.value,
             "created_at": self.created_at,
@@ -371,6 +463,12 @@ class VMConfig:
             boot_order=str(data.get("boot_order", "disk")),
             sound=str(data.get("sound") or "none"),
             audio_driver=str(data.get("audio_driver") or ""),
+            disk_bus=str(data.get("disk_bus") or "virtio"),
+            cpu=str(data.get("cpu") or "auto"),
+            acpi=_bool_value(data.get("acpi"), True),
+            usb_tablet=_bool_value(data.get("usb_tablet"), True),
+            rtc_localtime=_bool_value(data.get("rtc_localtime"), False),
+            template=str(data.get("template") or ""),
             notes=str(data.get("notes") or ""),
             state=state,
             id=str(data.get("id") or uuid.uuid4().hex),
@@ -448,6 +546,9 @@ __all__ = [
     "ARCHES",
     "AUDIO_DRIVERS",
     "BOOT_ORDERS",
+    "CLASSIC_CPUS",
+    "CPU_MODELS",
+    "DISK_BUSES",
     "DEFAULT_ARCH",
     "DEFAULT_MACHINE_BY_ARCH",
     "DEFAULT_VIDEO_BY_ARCH",

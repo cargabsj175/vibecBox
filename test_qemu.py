@@ -342,6 +342,77 @@ def main(argv: list[str] | None = None) -> int:
         else:
             check(FAIL, "Audio driver inválido rechazado", "no lanzó error")
 
+        # SO clásicos: IDE, CPU clásica con TCG, sin ACPI ni tablet USB.
+        legacy_full = qemu.plan_launch(
+            vm(
+                machine="pc",
+                cpu="pentium",
+                disk_bus="ide",
+                acpi=False,
+                usb_tablet=False,
+                rtc_localtime=True,
+                sound="sb16",
+                nic="rtl8139",
+                video="std",
+                boot_order="cdrom",
+            ),
+            qemu_path=qemu_path,
+            kvm_available=True,
+            audio_driver="none",
+        )
+        lf = legacy_full.args
+        legacy_checks = {
+            "machine pc acpi=off": has_pair(lf, "-machine", "pc,acpi=off"),
+            "accel tcg": has_pair(lf, "-accel", "tcg"),
+            "cpu pentium": has_pair(lf, "-cpu", "pentium")
+            and not has_pair(lf, "-cpu", "host"),
+            "disco ide": has_pair(lf, "-device", "ide-hd,drive=disk0,bus=ide.0"),
+            "cd ide": has_pair(lf, "-device", "ide-cd,drive=cd0,bus=ide.1"),
+            "sin virtio-scsi": not has_pair(lf, "-device", "virtio-scsi-pci,id=scsi0"),
+            "rtc local": has_pair(lf, "-rtc", "base=localtime"),
+            "sin tablet": not has_pair(lf, "-device", "usb-tablet")
+            and not has_pair(lf, "-device", "qemu-xhci"),
+            "sb16": has_pair(lf, "-device", "sb16,audiodev=audio0"),
+            "nic rtl8139": has_pair(lf, "-device", "rtl8139,netdev=net0"),
+            "video VGA": has_pair(lf, "-device", "VGA"),
+        }
+        failed = [name for name, ok in legacy_checks.items() if not ok]
+        check(
+            OK if not failed else FAIL,
+            "Plan SO clásico (Windows 9x)",
+            "11/11 argumentos" if not failed else f"faltan: {', '.join(failed)}",
+        )
+        check(
+            OK
+            if legacy_full.accel == "tcg"
+            and any("TCG" in w and "pentium" in w.lower() for w in legacy_full.warnings)
+            else FAIL,
+            "CPU clásica fuerza TCG",
+            legacy_full.warnings[0] if legacy_full.warnings else "sin aviso",
+        )
+        try:
+            qemu.plan_launch(
+                vm(arch="aarch64", video="virtio-gpu", cpu="pentium"),
+                qemu_path="/usr/bin/qemu-system-aarch64",
+                kvm_available=True,
+                data_dir=data_dir,
+            )
+        except qemu.QemuConfigError as exc:
+            check(OK, "CPU clásica rechaza aarch64", str(exc)[:60])
+        else:
+            check(FAIL, "CPU clásica rechaza aarch64", "pentium aceptado")
+        try:
+            qemu.plan_launch(
+                vm(arch="aarch64", video="virtio-gpu", disk_bus="ide"),
+                qemu_path="/usr/bin/qemu-system-aarch64",
+                kvm_available=True,
+                data_dir=data_dir,
+            )
+        except qemu.QemuConfigError as exc:
+            check(OK, "IDE rechaza aarch64", str(exc)[:60])
+        else:
+            check(FAIL, "IDE rechaza aarch64", "ide aceptado")
+
         check(
             OK
             if has_pair(
@@ -690,6 +761,132 @@ def main(argv: list[str] | None = None) -> int:
             "Listar puentes de red",
             ", ".join(qemu.list_bridges(net_sysfs)) or "ninguno",
         )
+
+        # ---------------------------------------------------------------- #
+        # 8. Plantillas de SO clásicos
+        # ---------------------------------------------------------------- #
+        import templates as templates_mod
+
+        builtin = templates_mod.load_templates()
+        builtin_ids = [template.id for template in builtin]
+        check(
+            OK
+            if {"windows-3x", "windows-95", "windows-98"}.issubset(set(builtin_ids))
+            else FAIL,
+            "Plantillas integradas",
+            ", ".join(builtin_ids) or "ninguna",
+        )
+        win95 = templates_mod.get_template("windows-95")
+        win95_config = win95.build_config("Mi Windows 95") if win95 else None
+        check(
+            OK
+            if win95_config is not None
+            and win95_config.template == "windows-95"
+            and win95_config.machine == "pc"
+            and win95_config.cpu == "pentium"
+            and win95_config.disk_bus == "ide"
+            and win95_config.sound == "sb16"
+            and win95_config.video == "std"
+            and not win95_config.acpi
+            and not win95_config.usb_tablet
+            and win95_config.rtc_localtime
+            else FAIL,
+            "Plantilla Windows 95",
+            f"{win95_config.ram_mb} MB · {win95_config.disk_gb} GB"
+            if win95_config
+            else "no cargada",
+        )
+        win95_errors = (
+            win95_config.validate(ram_max_mb=4096, cores_max=8)
+            if win95_config
+            else ["sin config"]
+        )
+        check(
+            OK if win95_config is not None and not win95_errors else FAIL,
+            "VM de plantilla válida",
+            "sin errores" if not win95_errors else "; ".join(win95_errors),
+        )
+        over_config = (
+            win95_config.copy_with(ram_mb=1024, disk_gb=4, vcpus=2)
+            if win95_config
+            else None
+        )
+        over_errors = (
+            over_config.validate(ram_max_mb=4096, cores_max=8)
+            if over_config
+            else []
+        )
+        check(
+            OK
+            if any("512" in error for error in over_errors)
+            and any("2 GB" in error for error in over_errors)
+            and any("1 vCPU" in error for error in over_errors)
+            else FAIL,
+            "Límites de plantilla",
+            f"{len(over_errors)} errores",
+        )
+
+        custom_dir = root / "plantillas-propias"
+        custom_dir.mkdir()
+        (custom_dir / "mi-sistema.ini").write_text(
+            "[plantilla]\n"
+            "id = mi-sistema\n"
+            "nombre = Mi sistema\n"
+            "descripcion = Plantilla de prueba\n"
+            "[limites]\n"
+            "ram_min_mb = 16\n"
+            "ram_max_mb = 128\n"
+            "disco_max_gb = 3\n"
+            "[maquina]\n"
+            "ram_mb = 64\n"
+            "disco_gb = 2\n"
+            "machine = pc\n"
+            "cpu = 486\n"
+            "disk_bus = ide\n"
+            "acpi = no\n"
+            "usb_tablet = no\n"
+            "rtc_localtime = si\n"
+            "sound = sb16\n"
+            "nic = ne2k_pci\n"
+            "video = std\n",
+            encoding="utf-8",
+        )
+        custom = templates_mod.load_templates(custom_dir)
+        custom_config = custom[0].build_config() if custom else None
+        check(
+            OK
+            if custom_config is not None
+            and custom_config.ram_mb == 64
+            and custom_config.machine == "pc"
+            and custom_config.cpu == "486"
+            and not custom_config.acpi
+            and custom_config.rtc_localtime
+            else FAIL,
+            "Plantilla propia",
+            custom[0].id if custom else "no cargada",
+        )
+        os.environ["VIBECBOX_TEMPLATES"] = str(custom_dir)
+        try:
+            env_templates = templates_mod.load_templates()
+        finally:
+            os.environ.pop("VIBECBOX_TEMPLATES", None)
+        check(
+            OK
+            if [template.id for template in env_templates] == ["mi-sistema"]
+            else FAIL,
+            "Plantillas por entorno",
+            ", ".join(t.id for t in env_templates) or "ninguna",
+        )
+        (custom_dir / "rota.ini").write_text(
+            "[plantilla]\nid = rota\nnombre = Rota\n[maquina]\nclave_rara = 1\n",
+            encoding="utf-8",
+        )
+        try:
+            templates_mod.parse_template(custom_dir / "rota.ini")
+        except templates_mod.TemplateError as exc:
+            check(OK, "Plantilla rota rechazada", str(exc)[:60])
+        else:
+            check(FAIL, "Plantilla rota rechazada", "no lanzó TemplateError")
 
     # -------------------------------------------------------------------- #
     # Informe
