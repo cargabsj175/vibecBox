@@ -37,7 +37,7 @@ Los principios no negociables de vibecBox son:
 
 ```bash
 # 1. Clonar el repositorio
-git clone https://github.com/tu-usuario/vibecBox.git
+git clone https://github.com/cargabsj175/vibecBox.git
 cd vibecBox
 
 # 2. Crear entorno virtual con site-packages del sistema
