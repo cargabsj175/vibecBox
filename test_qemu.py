@@ -473,6 +473,46 @@ def main(argv: list[str] | None = None) -> int:
             "device VGA",
         )
 
+        cirrus_plan = qemu.plan_launch(
+            vm(video="cirrus"), qemu_path=qemu_path, kvm_available=True
+        )
+        check(
+            OK if has_pair(cirrus_plan.args, "-device", "cirrus-vga") else FAIL,
+            "Vídeo Cirrus VGA",
+            "device cirrus-vga",
+        )
+        vmware_plan = qemu.plan_launch(
+            vm(video="vmware"), qemu_path=qemu_path, kvm_available=True
+        )
+        check(
+            OK if has_pair(vmware_plan.args, "-device", "vmware-svga") else FAIL,
+            "Vídeo VMware SVGA",
+            "device vmware-svga",
+        )
+        classic_video_errors: list[str] = []
+        for arch, binary in (
+            ("aarch64", "/usr/bin/qemu-system-aarch64"),
+            ("riscv64", "/usr/bin/qemu-system-riscv64"),
+        ):
+            for video in ("cirrus", "vmware"):
+                try:
+                    qemu.plan_launch(
+                        vm(arch=arch, video=video),
+                        qemu_path=binary,
+                        kvm_available=True,
+                        data_dir=data_dir,
+                    )
+                except qemu.QemuConfigError:
+                    continue
+                classic_video_errors.append(f"{video} aceptado en {arch}")
+        check(
+            OK if not classic_video_errors else FAIL,
+            "Vídeo clásico solo x86_64",
+            "cirrus y vmware rechazados fuera de x86_64"
+            if not classic_video_errors
+            else "; ".join(classic_video_errors),
+        )
+
         # qxl no está compilado en este QEMU: debe rechazarse, no generar basura.
         try:
             qemu.plan_launch(vm(video="qxl"), qemu_path=qemu_path)
@@ -827,7 +867,7 @@ def main(argv: list[str] | None = None) -> int:
             and mandriva_config.disk_bus == "ide"
             and mandriva_config.sound == "ac97"
             and mandriva_config.nic == "e1000"
-            and mandriva_config.video == "std"
+            and mandriva_config.video == "vmware"
             and not mandriva_config.rtc_localtime
             else FAIL,
             "Plantillas retro Linux",
@@ -843,7 +883,7 @@ def main(argv: list[str] | None = None) -> int:
             and win95_config.cpu == "pentium"
             and win95_config.disk_bus == "ide"
             and win95_config.sound == "sb16"
-            and win95_config.video == "std"
+            and win95_config.video == "cirrus"
             and not win95_config.acpi
             and not win95_config.usb_tablet
             and win95_config.rtc_localtime
@@ -852,6 +892,28 @@ def main(argv: list[str] | None = None) -> int:
             f"{win95_config.ram_mb} MB · {win95_config.disk_gb} GB"
             if win95_config
             else "no cargada",
+        )
+        expected_template_videos = {
+            **{template_id: "vmware" for template_id in retro_ids},
+            "windows-3x": "cirrus",
+            "windows-95": "cirrus",
+            "windows-98": "cirrus",
+        }
+        bad_videos: list[str] = []
+        for template_id, expected in expected_template_videos.items():
+            template = templates_mod.get_template(template_id)
+            if template is None:
+                bad_videos.append(f"{template_id}: falta")
+                continue
+            actual = template.build_config().video
+            if actual != expected:
+                bad_videos.append(f"{template_id}: {actual} != {expected}")
+        check(
+            OK if not bad_videos else FAIL,
+            "Vídeo en plantillas",
+            "Windows cirrus · Linux vmware"
+            if not bad_videos
+            else "; ".join(bad_videos),
         )
         win95_errors = (
             win95_config.validate(ram_max_mb=4096, cores_max=8)

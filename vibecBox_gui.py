@@ -660,6 +660,8 @@ class ConnectionPage(QWizardPage):
             "virtio-vga": self.tr("virtio-vga (recomendado)"),
             "virtio-gpu": self.tr("virtio-gpu"),
             "std": self.tr("VGA estándar"),
+            "cirrus": self.tr("Cirrus VGA (clásico)"),
+            "vmware": self.tr("VMware SVGA"),
         }
         self.video.blockSignals(True)
         self.video.clear()
@@ -1320,6 +1322,8 @@ class VMSettingsDialog(QDialog):
             "virtio-vga": self.tr("virtio-vga (recomendado)"),
             "virtio-gpu": self.tr("virtio-gpu"),
             "std": self.tr("VGA estándar"),
+            "cirrus": self.tr("Cirrus VGA (clásico)"),
+            "vmware": self.tr("VMware SVGA"),
         }
         self.video_combo.blockSignals(True)
         self.video_combo.clear()

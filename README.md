@@ -116,7 +116,7 @@ invitados de la misma arquitectura que el host.
 
 | Arquitectura | Binario | Máquina | Vídeo | Firmware |
 |---|---|---|---|---|
-| x86_64 | `qemu-system-x86_64` | `q35` | virtio-vga, virtio-gpu, VGA | BIOS de QEMU |
+| x86_64 | `qemu-system-x86_64` | `q35` | virtio-vga, virtio-gpu, VGA, cirrus, vmware | BIOS de QEMU |
 | aarch64 | `qemu-system-aarch64` | `virt` | virtio-gpu-pci | UEFI EDK2 (`edk2-aarch64-code.fd`), rutas de distro o `VIBECBOX_AARCH64_FIRMWARE` |
 | riscv64 | `qemu-system-riscv64` | `virt` | virtio-vga, virtio-gpu-pci | OpenSBI que QEMU carga por su cuenta |
 
@@ -183,23 +183,29 @@ En la pestaña **Sistema** elige `machine = pc` (i440FX), una CPU clásica
 **Tablet USB** y marca **Reloj en hora local**. Una CPU clásica usa siempre
 TCG (emulación por software) aunque el host tenga KVM. En **Almacenamiento**
 elige el bus **IDE**: el disco y el CD se añaden como `ide-hd`/`ide-cd`.
-Después puedes usar **Sound Blaster 16** (`sb16`), vídeo **VGA estándar** y
-red `rtl8139` o `ne2k_pci`.
+Después puedes usar **Sound Blaster 16** (`sb16`), vídeo **VGA estándar**
+(`std`), **Cirrus** (`cirrus`) o **VMware SVGA** (`vmware`), y red `rtl8139`
+o `ne2k_pci`. Cirrus y VMware son tarjetas clásicas para invitados que fallan
+con la VGA estándar; solo están disponibles en x86_64.
 
 ### Plantillas
 
 El asistente **Nueva máquina virtual** incluye un selector de plantilla con:
 
-| Plantilla | RAM inicial | Límite RAM | Disco inicial | Límite disco |
-|---|---|---|---|---|
-| Windows 3.x (3.1 / 3.11) | 32 MB | 256 MB | 1 GB | 2 GB |
-| Windows 95 | 128 MB | 512 MB | 2 GB | 2 GB |
-| Windows 98 | 256 MB | 512 MB | 4 GB | 8 GB |
-| Mandriva Linux 2006 | 512 MB | 2048 MB | 8 GB | 32 GB |
-| Red Hat Linux 9 | 256 MB | 1024 MB | 6 GB | 20 GB |
-| Debian 4.0 «Etch» | 256 MB | 1024 MB | 6 GB | 20 GB |
-| openSUSE 10.2 | 512 MB | 2048 MB | 8 GB | 32 GB |
-| Knoppix 5 (live CD) | 512 MB | 2048 MB | 4 GB | 8 GB |
+| Plantilla | RAM inicial | Límite RAM | Disco inicial | Límite disco | Vídeo |
+|---|---|---|---|---|---|
+| Windows 3.x (3.1 / 3.11) | 32 MB | 256 MB | 1 GB | 2 GB | `cirrus` |
+| Windows 95 | 128 MB | 512 MB | 2 GB | 2 GB | `cirrus` |
+| Windows 98 | 256 MB | 512 MB | 4 GB | 8 GB | `cirrus` |
+| Mandriva Linux 2006 | 512 MB | 2048 MB | 8 GB | 32 GB | `vmware` |
+| Red Hat Linux 9 | 256 MB | 1024 MB | 6 GB | 20 GB | `vmware` |
+| Debian 4.0 «Etch» | 256 MB | 1024 MB | 6 GB | 20 GB | `vmware` |
+| openSUSE 10.2 | 512 MB | 2048 MB | 8 GB | 32 GB | `vmware` |
+| Knoppix 5 (live CD) | 512 MB | 2048 MB | 4 GB | 8 GB | `vmware` |
+
+Las plantillas Windows usan `cirrus` y las de Linux usan `vmware`. Si un
+invitado no muestra la interfaz gráfica, cambia el vídeo en **Pantalla** a
+`std` o al otro modelo clásico.
 
 Las plantillas son ficheros `.ini` con comentarios. Para crear la tuya, copia
 uno de `templates/` (por ejemplo `templates/windows-98.ini`), cámbialo y

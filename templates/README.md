@@ -14,8 +14,10 @@ Linux de los años 2000:
 - `knoppix-5.ini` — Knoppix 5 (live CD)
 
 Los Linux de los años 2000 usan `machine = pc` y `disk_bus = ide` (sus
-kernels no siempre conocen AHCI ni VirtIO), vídeo `std`, sonido `ac97` y red
-`e1000`. Usan la CPU automática con KVM; si el invitado no arranca, prueba
+kernels no siempre conocen AHCI ni VirtIO), vídeo `vmware`, sonido `ac97` y
+red `e1000`. Los Windows 3.x/95/98 usan vídeo `cirrus`. Si un invitado no
+muestra la interfaz gráfica, cambia `video` a `std` o al otro modelo clásico.
+Los Linux usan la CPU automática con KVM; si el invitado no arranca, prueba
 `cpu = pentium3` (usa TCG, más lento pero compatible).
 
 ## Crear tu propia plantilla
@@ -63,7 +65,7 @@ lee solo esa carpeta (separada por `:` si hay varias).
 | `audio_driver` | Vacío (automático), `none`, `pipewire`, `alsa`, `sdl`, `oss`, `jack` o `dbus`. |
 | `nic` | `virtio-net`, `e1000`, `rtl8139` o `ne2k_pci`. |
 | `network` | `user` (NAT), `bridge` (misma red que el host) o `none`. |
-| `video` | `virtio-vga`, `virtio-gpu` o `std` (VGA clásica). |
+| `video` | `virtio-vga`, `virtio-gpu`, `std` (VGA estándar), `cirrus` (Cirrus VGA) o `vmware` (VMware SVGA). Cirrus y VMware solo valen en `x86_64`. |
 | `boot_order` | `disk`, `cdrom` o `network`. |
 | `notes` | Notas libres para la máquina. |
 

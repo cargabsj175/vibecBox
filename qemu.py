@@ -46,7 +46,13 @@ MACHINE_BY_ARCH: Final[dict[str, str]] = {
 #  En aarch64 virt no existe virtio-vga; el dispositivo de vídeo es
 #  virtio-gpu-pci.)
 VIDEO_DEVICES_BY_ARCH: Final[dict[str, dict[str, str]]] = {
-    "x86_64": {"virtio-vga": "virtio-vga", "virtio-gpu": "virtio-gpu", "std": "VGA"},
+    "x86_64": {
+        "virtio-vga": "virtio-vga",
+        "virtio-gpu": "virtio-gpu",
+        "std": "VGA",
+        "cirrus": "cirrus-vga",
+        "vmware": "vmware-svga",
+    },
     "aarch64": {"virtio-gpu": "virtio-gpu-pci"},
     "riscv64": {"virtio-vga": "virtio-vga", "virtio-gpu": "virtio-gpu-pci"},
 }

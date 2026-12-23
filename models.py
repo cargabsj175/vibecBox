@@ -79,8 +79,9 @@ DISK_BUSES: Final[tuple[str, ...]] = ("virtio", "ide", "scsi", "nvme")
 _BRIDGE_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9_.-]{1,15}$")
 # Modelos de vídeo que cada binario de QEMU puede crear: en aarch64 no hay
 # virtio-vga ni VGA genérico en la máquina virt (comprobado con -device help).
+# cirrus y vmware son tarjetas PCI clásicas y solo se ofrecen en x86_64.
 VIDEO_MODELS_BY_ARCH: Final[Mapping[str, tuple[str, ...]]] = {
-    "x86_64": ("virtio-vga", "virtio-gpu", "std"),
+    "x86_64": ("virtio-vga", "virtio-gpu", "std", "cirrus", "vmware"),
     "aarch64": ("virtio-gpu",),
     "riscv64": ("virtio-vga", "virtio-gpu"),
 }
@@ -89,7 +90,13 @@ DEFAULT_VIDEO_BY_ARCH: Final[Mapping[str, str]] = {
     "aarch64": "virtio-gpu",
     "riscv64": "virtio-vga",
 }
-VIDEO_MODELS: Final[tuple[str, ...]] = ("virtio-vga", "virtio-gpu", "std")
+VIDEO_MODELS: Final[tuple[str, ...]] = (
+    "virtio-vga",
+    "virtio-gpu",
+    "std",
+    "cirrus",
+    "vmware",
+)
 BOOT_ORDERS: Final[tuple[str, ...]] = ("disk", "cdrom", "network")
 
 _SLUG_RE: Final[re.Pattern[str]] = re.compile(r"[^a-z0-9._-]+")

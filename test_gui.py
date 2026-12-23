@@ -609,6 +609,20 @@ def main(argv: list[str] | None = None) -> int:
             ram_max_mb=host.effective_ram_max_mb,
             cores_max=host.effective_cores_max,
         )
+        x86_wizard = gui.VMWizard(store, host, window)
+        x86_page = x86_wizard.connection_page
+        x86_videos = [
+            x86_page.video.itemData(index)
+            for index in range(x86_page.video.count())
+        ]
+        check(
+            OK
+            if x86_videos
+            == ["virtio-vga", "virtio-gpu", "std", "cirrus", "vmware"]
+            else FAIL,
+            "Vídeos x86_64 en asistente",
+            ", ".join(str(item) for item in x86_videos),
+        )
         check(
             OK
             if aarch64_videos == ["virtio-gpu"]
@@ -673,7 +687,7 @@ def main(argv: list[str] | None = None) -> int:
             and tpl_con.machine.currentData() == "pc"
             and tpl_con.sound.currentData() == "sb16"
             and tpl_con.nic.currentData() == "ne2k_pci"
-            and tpl_con.video.currentData() == "std"
+            and tpl_con.video.currentData() == "cirrus"
             and not tpl_con.acpi_chk.isChecked()
             and not tpl_con.usb_tablet_chk.isChecked()
             and tpl_con.rtc_chk.isChecked()
@@ -723,6 +737,7 @@ def main(argv: list[str] | None = None) -> int:
             and tpl_settings.cpu_combo.currentData() == "pentium"
             and tpl_settings.disk_bus_combo.currentData() == "ide"
             and tpl_settings.machine_combo.currentData() == "pc"
+            and tpl_settings.video_combo.currentData() == "cirrus"
             and not tpl_settings.acpi_cb.isChecked()
             and not tpl_settings.usb_tablet_cb.isChecked()
             and tpl_settings.rtc_cb.isChecked()
