@@ -228,6 +228,136 @@ def main(argv: list[str] | None = None) -> int:
             bridge.warnings[0] if bridge.warnings else "sin aviso",
         )
 
+        # ---------------------------------------------------------------- #
+        # 3.1 Sonido, máquina, NIC y red configurable
+        # ---------------------------------------------------------------- #
+        custom_bridge = qemu.plan_launch(
+            vm(network="bridge", bridge_name="br1"),
+            qemu_path=qemu_path,
+            kvm_available=True,
+        )
+        check(
+            OK
+            if has_pair(custom_bridge.args, "-netdev", "bridge,id=net0,br=br1")
+            and any("br1" in w for w in custom_bridge.warnings)
+            else FAIL,
+            "Puente personalizado",
+            "br=br1",
+        )
+
+        ssh_plan = qemu.plan_launch(
+            vm(network="user", ssh_port=2222),
+            qemu_path=qemu_path,
+            kvm_available=True,
+        )
+        check(
+            OK
+            if has_pair(
+                ssh_plan.args,
+                "-netdev",
+                "user,id=net0,hostfwd=tcp:127.0.0.1:2222-:22",
+            )
+            else FAIL,
+            "Reenvío SSH desde el host",
+            "hostfwd 127.0.0.1:2222→22",
+        )
+
+        nic_plan = qemu.plan_launch(
+            vm(network="user", nic="rtl8139"),
+            qemu_path=qemu_path,
+            kvm_available=True,
+        )
+        check(
+            OK
+            if has_pair(nic_plan.args, "-device", "rtl8139,netdev=net0")
+            else FAIL,
+            "Tarjeta de red rtl8139",
+            "device rtl8139,netdev=net0",
+        )
+
+        ac97_plan = qemu.plan_launch(
+            vm(sound="ac97"),
+            qemu_path=qemu_path,
+            kvm_available=True,
+            audio_driver="none",
+        )
+        check(
+            OK
+            if has_pair(ac97_plan.args, "-audiodev", "none,id=audio0")
+            and has_pair(ac97_plan.args, "-device", "AC97,audiodev=audio0")
+            and any("sonido" in w for w in ac97_plan.warnings)
+            else FAIL,
+            "Sonido AC97",
+            "-audiodev none · AC97",
+        )
+
+        hda_plan = qemu.plan_launch(
+            vm(sound="hda"),
+            qemu_path=qemu_path,
+            kvm_available=True,
+            audio_driver="none",
+        )
+        check(
+            OK
+            if has_pair(hda_plan.args, "-device", "ich9-intel-hda")
+            and has_pair(hda_plan.args, "-device", "hda-duplex,audiodev=audio0")
+            else FAIL,
+            "Sonido HDA",
+            "ich9-intel-hda + hda-duplex",
+        )
+
+        legacy_plan = qemu.plan_launch(
+            vm(machine="pc", sound="sb16"),
+            qemu_path=qemu_path,
+            kvm_available=True,
+            audio_driver="none",
+        )
+        check(
+            OK
+            if has_pair(legacy_plan.args, "-machine", "pc")
+            and has_pair(legacy_plan.args, "-device", "sb16,audiodev=audio0")
+            else FAIL,
+            "Sound Blaster 16 en máquina pc",
+            "machine pc · sb16",
+        )
+
+        try:
+            qemu.plan_launch(
+                vm(sound="sb16"), qemu_path=qemu_path, kvm_available=True
+            )
+        except qemu.QemuConfigError as exc:
+            check(OK, "SB16 rechaza q35", str(exc)[:60])
+        else:
+            check(FAIL, "SB16 rechaza q35", "sb16 aceptado en q35")
+
+        try:
+            qemu.plan_launch(
+                vm(sound="ac97"),
+                qemu_path=qemu_path,
+                kvm_available=True,
+                audio_driver="inventado",
+            )
+        except qemu.QemuConfigError as exc:
+            check(OK, "Audio driver inválido rechazado", str(exc)[:60])
+        else:
+            check(FAIL, "Audio driver inválido rechazado", "no lanzó error")
+
+        check(
+            OK
+            if has_pair(
+                qemu.plan_launch(
+                    vm(machine="pc", video="std", boot_order="cdrom"),
+                    qemu_path=qemu_path,
+                    kvm_available=True,
+                ).args,
+                "-machine",
+                "pc",
+            )
+            else FAIL,
+            "Máquina pc (i440FX)",
+            "-machine pc",
+        )
+
         check(
             OK
             if has_pair(
@@ -548,6 +678,17 @@ def main(argv: list[str] | None = None) -> int:
             else FAIL,
             "Listar dispositivos de bloque",
             ", ".join(names) or "ninguno",
+        )
+
+        net_sysfs = root / "net"
+        (net_sysfs / "br0" / "bridge").mkdir(parents=True)
+        (net_sysfs / "enp1s0").mkdir()
+        check(
+            OK
+            if qemu.list_bridges(net_sysfs) == ["br0"]
+            else FAIL,
+            "Listar puentes de red",
+            ", ".join(qemu.list_bridges(net_sysfs)) or "ninguno",
         )
 
     # -------------------------------------------------------------------- #

@@ -32,6 +32,37 @@ MAX_NAME_LENGTH: Final[int] = 64
 ARCHES: Final[tuple[str, ...]] = ("x86_64", "aarch64", "riscv64")
 DEFAULT_ARCH: Final[str] = "x86_64"
 NETWORK_MODES: Final[tuple[str, ...]] = ("user", "bridge", "none")
+# Tipos de máquina por arquitectura: pc (i440FX) añade buses ISA clásicos
+# para Sound Blaster 16 y sistemas operativos antiguos.
+MACHINES_BY_ARCH: Final[Mapping[str, tuple[str, ...]]] = {
+    "x86_64": ("q35", "pc"),
+    "aarch64": ("virt",),
+    "riscv64": ("virt",),
+}
+DEFAULT_MACHINE_BY_ARCH: Final[Mapping[str, str]] = {
+    "x86_64": "q35",
+    "aarch64": "virt",
+    "riscv64": "virt",
+}
+SOUND_MODELS: Final[tuple[str, ...]] = ("none", "ac97", "es1370", "hda", "sb16")
+# Cadena vacía = detección automática en el host.
+AUDIO_DRIVERS: Final[tuple[str, ...]] = (
+    "",
+    "none",
+    "alsa",
+    "dbus",
+    "jack",
+    "oss",
+    "pipewire",
+    "sdl",
+)
+NIC_MODELS: Final[tuple[str, ...]] = (
+    "virtio-net",
+    "e1000",
+    "rtl8139",
+    "ne2k_pci",
+)
+_BRIDGE_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9_.-]{1,15}$")
 # Modelos de vídeo que cada binario de QEMU puede crear: en aarch64 no hay
 # virtio-vga ni VGA genérico en la máquina virt (comprobado con -device help).
 VIDEO_MODELS_BY_ARCH: Final[Mapping[str, tuple[str, ...]]] = {
@@ -93,6 +124,25 @@ def default_video_for(arch: str) -> str:
     return DEFAULT_VIDEO_BY_ARCH.get(arch, DEFAULT_VIDEO_BY_ARCH[DEFAULT_ARCH])
 
 
+def default_machine_for(arch: str) -> str:
+    """Tipo de máquina recomendado para ``arch``."""
+    return DEFAULT_MACHINE_BY_ARCH.get(
+        arch, DEFAULT_MACHINE_BY_ARCH[DEFAULT_ARCH]
+    )
+
+
+def bridge_name_errors(name: str) -> list[str]:
+    """Errores del nombre de puente de red (vacío = usar el del entorno)."""
+    if not name:
+        return []
+    if not _BRIDGE_RE.match(name):
+        return [
+            "El nombre del puente debe tener 1-15 caracteres "
+            "(letras, números, '.', '_' o '-')."
+        ]
+    return []
+
+
 def name_errors(
     name: str, *, existing_names: Iterable[str] = ()
 ) -> list[str]:
@@ -137,8 +187,14 @@ class VMConfig:
     iso_path: str | None = None
     arch: str = DEFAULT_ARCH
     network: str = "user"
+    bridge_name: str = ""
+    ssh_port: int = 0
+    nic: str = "virtio-net"
     video: str = "virtio-vga"
     boot_order: str = "disk"
+    machine: str = "auto"
+    sound: str = "none"
+    audio_driver: str = ""
     notes: str = ""
     state: VMState = VMState.STOPPED
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
@@ -155,6 +211,12 @@ class VMConfig:
 
     def resolved_disk_path(self) -> Path:
         return Path(self.disk_path).expanduser() if self.disk_path else self.default_disk_path()
+
+    def resolved_machine(self) -> str:
+        """Máquina QEMU efectiva (``auto`` usa la recomendada de la arq.)."""
+        if self.machine and self.machine != "auto":
+            return self.machine
+        return default_machine_for(self.arch)
 
     # -- validación -------------------------------------------------------- #
     def validate(
@@ -194,8 +256,37 @@ class VMConfig:
             errors.append(
                 f"Vídeo inválido para {self.arch}: {self.video!r}."
             )
+        if self.machine != "auto" and self.machine not in MACHINES_BY_ARCH.get(
+            self.arch, ()
+        ):
+            errors.append(
+                f"Tipo de máquina inválido para {self.arch}: {self.machine!r}."
+            )
+        if self.sound not in SOUND_MODELS:
+            errors.append(f"Sonido inválido: {self.sound!r}.")
+        elif self.sound == "sb16" and (
+            self.arch != "x86_64" or self.resolved_machine() != "pc"
+        ):
+            errors.append(
+                "Sound Blaster 16 (ISA) solo funciona en x86_64 con la "
+                "máquina «pc» (i440FX)."
+            )
+        if self.audio_driver not in AUDIO_DRIVERS:
+            errors.append(
+                f"Salida de audio inválida: {self.audio_driver!r}."
+            )
+        if self.nic not in NIC_MODELS:
+            errors.append(f"Tarjeta de red inválida: {self.nic!r}.")
+        if not isinstance(self.ssh_port, int) or not 0 <= self.ssh_port <= 65535:
+            errors.append("El puerto SSH debe estar entre 0 y 65535.")
+        elif self.ssh_port and self.network != "user":
+            errors.append(
+                "El reenvío SSH solo se aplica a la red NAT (modo usuario)."
+            )
         if self.network not in NETWORK_MODES:
             errors.append(f"Red inválida: {self.network!r}.")
+        elif self.network == "bridge":
+            errors.extend(bridge_name_errors(self.bridge_name))
         if self.boot_order not in BOOT_ORDERS:
             errors.append(f"Orden de arranque inválido: {self.boot_order!r}.")
 
@@ -235,9 +326,15 @@ class VMConfig:
             "disk_path": self.disk_path,
             "iso_path": self.iso_path,
             "arch": self.arch,
+            "machine": self.machine,
             "network": self.network,
+            "bridge_name": self.bridge_name,
+            "ssh_port": self.ssh_port,
+            "nic": self.nic,
             "video": self.video,
             "boot_order": self.boot_order,
+            "sound": self.sound,
+            "audio_driver": self.audio_driver,
             "notes": self.notes,
             "state": self.state.value,
             "created_at": self.created_at,
@@ -265,9 +362,15 @@ class VMConfig:
             disk_path=disk_path,
             iso_path=iso_path,
             arch=str(data.get("arch") or DEFAULT_ARCH),
+            machine=str(data.get("machine") or "auto"),
             network=str(data.get("network", "user")),
+            bridge_name=str(data.get("bridge_name") or ""),
+            ssh_port=int(data.get("ssh_port") or 0),
+            nic=str(data.get("nic") or "virtio-net"),
             video=str(data.get("video", "virtio-vga")),
             boot_order=str(data.get("boot_order", "disk")),
+            sound=str(data.get("sound") or "none"),
+            audio_driver=str(data.get("audio_driver") or ""),
             notes=str(data.get("notes") or ""),
             state=state,
             id=str(data.get("id") or uuid.uuid4().hex),
@@ -343,20 +446,27 @@ class VMStore:
 
 __all__ = [
     "ARCHES",
+    "AUDIO_DRIVERS",
     "BOOT_ORDERS",
     "DEFAULT_ARCH",
+    "DEFAULT_MACHINE_BY_ARCH",
     "DEFAULT_VIDEO_BY_ARCH",
+    "MACHINES_BY_ARCH",
     "MAX_DISK_GB",
     "MAX_NAME_LENGTH",
     "MIN_DISK_GB",
     "MIN_RAM_MB",
     "NETWORK_MODES",
+    "NIC_MODELS",
+    "SOUND_MODELS",
     "VIDEO_MODELS",
     "VIDEO_MODELS_BY_ARCH",
     "VMConfig",
     "VMState",
     "VMStore",
     "VMValidationError",
+    "bridge_name_errors",
+    "default_machine_for",
     "default_video_for",
     "iso_path_errors",
     "name_errors",

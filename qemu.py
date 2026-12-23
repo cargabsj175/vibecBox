@@ -65,6 +65,34 @@ RISCV64_OPENSBI_NAME: Final[str] = "opensbi-riscv64-generic-fw_dynamic.bin"
 
 NETWORK_BRIDGE: Final[str] = os.environ.get("VIBECBOX_BRIDGE", "br0").strip() or "br0"
 
+# Nombres reales de dispositivo para cada modelo de tarjeta de red.
+NIC_DEVICES: Final[dict[str, str]] = {
+    "virtio-net": "virtio-net-pci",
+    "e1000": "e1000",
+    "rtl8139": "rtl8139",
+    "ne2k_pci": "ne2k_pci",
+}
+# Tarjetas de sonido soportadas (la Sound Blaster 16 es ISA y solo x86_64).
+SOUND_DEVICES: Final[dict[str, str]] = {
+    "ac97": "AC97",
+    "es1370": "ES1370",
+    "sb16": "sb16",
+}
+SOUND_DEVICES_BY_ARCH: Final[dict[str, dict[str, str]]] = {
+    "x86_64": {**SOUND_DEVICES, "sb16": "sb16"},
+    "aarch64": {"ac97": "AC97", "es1370": "ES1370"},
+    "riscv64": {"ac97": "AC97", "es1370": "ES1370"},
+}
+AUDIO_DRIVERS: Final[tuple[str, ...]] = (
+    "none",
+    "alsa",
+    "dbus",
+    "jack",
+    "oss",
+    "pipewire",
+    "sdl",
+)
+
 
 class QemuConfigError(core.VibecBoxError):
     """La configuración de la VM no se puede traducir a argumentos válidos."""
@@ -162,6 +190,38 @@ def _has_firmware_descriptor(
 # --------------------------------------------------------------------------- #
 # Argumentos
 # --------------------------------------------------------------------------- #
+def default_audio_driver() -> str:
+    """Salida de audio del host: entorno, PipeWire, ALSA o silencio.
+
+    Devuelve ``none`` si el host no tiene servidor de audio: el invitado
+    detecta la tarjeta, pero no suena (evita errores de arranque).
+    """
+    env = os.environ.get("VIBECBOX_AUDIO_DRIVER", "").strip()
+    if env:
+        return env
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "").strip()
+    if runtime and (Path(runtime) / "pipewire-0").exists():
+        return "pipewire"
+    if Path("/dev/snd").is_dir():
+        return "alsa"
+    return "none"
+
+
+def list_bridges(sysfs: str | Path = "/sys/class/net") -> list[str]:
+    """Puentes de red del host visibles en sysfs (para el modo puente)."""
+    root = Path(sysfs)
+    if not root.is_dir():
+        return []
+    bridges: list[str] = []
+    for entry in sorted(root.iterdir(), key=lambda item: item.name):
+        try:
+            if (entry / "bridge").is_dir():
+                bridges.append(entry.name)
+        except OSError:
+            continue
+    return bridges
+
+
 def _escape(value: object) -> str:
     """Escapa comas para subopciones de QEMU (``file=a,,b``)."""
     return str(value).replace(",", ",,")
@@ -177,6 +237,7 @@ def plan_launch(
     check_disk: bool = True,
     usb_tablet: bool = True,
     qmp_socket: str | Path | None = None,
+    audio_driver: str | None = None,
 ) -> BuildPlan:
     """Construye el plan de arranque con VirtIO y KVM (o TCG avisado)."""
     if not vm.name.strip():
@@ -197,6 +258,25 @@ def plan_launch(
         raise QemuConfigError(
             f"Modelo de vídeo no soportado para {arch}: {vm.video!r}"
         )
+    machine = vm.resolved_machine()
+    if machine not in models.MACHINES_BY_ARCH.get(arch, ()):
+        raise QemuConfigError(
+            f"Máquina no soportada para {arch}: {vm.machine!r}"
+        )
+    if vm.network not in models.NETWORK_MODES:
+        raise QemuConfigError(f"Red no soportada: {vm.network!r}")
+    if vm.nic not in NIC_DEVICES:
+        raise QemuConfigError(f"Tarjeta de red no soportada: {vm.nic!r}")
+    if vm.ssh_port and not 0 < vm.ssh_port <= 65535:
+        raise QemuConfigError(
+            f"Puerto SSH inválido: {vm.ssh_port!r} (1-65535)"
+        )
+    if vm.sound not in models.SOUND_MODELS:
+        raise QemuConfigError(f"Sonido no soportado: {vm.sound!r}")
+    if vm.sound == "sb16" and (arch != "x86_64" or machine != "pc"):
+        raise QemuConfigError(
+            "Sound Blaster 16 (ISA) necesita x86_64 y la máquina «pc» (i440FX)."
+        )
 
     program = qemu_path or core.require_binary(core.qemu_binary_for(arch))
     managed = _is_managed(program)
@@ -213,7 +293,7 @@ def plan_launch(
         "-name",
         vm.name,
         "-machine",
-        MACHINE_BY_ARCH[arch],
+        machine,
         "-accel",
         accel,
     ]
@@ -292,19 +372,50 @@ def plan_launch(
     args += ["-boot", f"order={BOOT_CODES[vm.boot_order]},menu=on"]
 
     # Red.
+    nic_device = NIC_DEVICES[vm.nic]
     if vm.network == "user":
-        args += ["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"]
+        netdev = "user,id=net0"
+        if vm.ssh_port:
+            netdev += f",hostfwd=tcp:127.0.0.1:{vm.ssh_port}-:22"
+        args += ["-netdev", netdev, "-device", f"{nic_device},netdev=net0"]
     elif vm.network == "bridge":
+        bridge_name = vm.bridge_name or NETWORK_BRIDGE
         args += [
             "-netdev",
-            f"bridge,id=net0,br={NETWORK_BRIDGE}",
+            f"bridge,id=net0,br={_escape(bridge_name)}",
             "-device",
-            "virtio-net-pci,netdev=net0",
+            f"{nic_device},netdev=net0",
         ]
         warnings.append(
-            f"Red puente sobre «{NETWORK_BRIDGE}»: requiere qemu-bridge-helper "
+            f"Red puente sobre «{bridge_name}»: requiere qemu-bridge-helper "
             "con permisos y el puente ya creado en el host."
         )
+
+    # Sonido: tarjeta del invitado y salida del host.
+    if vm.sound != "none":
+        driver = audio_driver or vm.audio_driver or default_audio_driver()
+        if driver not in AUDIO_DRIVERS:
+            raise QemuConfigError(f"Salida de audio no soportada: {driver!r}")
+        args += ["-audiodev", f"{driver},id=audio0"]
+        if vm.sound == "hda":
+            args += [
+                "-device",
+                "ich9-intel-hda",
+                "-device",
+                "hda-duplex,audiodev=audio0",
+            ]
+        else:
+            device = SOUND_DEVICES_BY_ARCH.get(arch, SOUND_DEVICES).get(vm.sound)
+            if device is None:
+                raise QemuConfigError(
+                    f"Sonido no soportado para {arch}: {vm.sound!r}"
+                )
+            args += ["-device", f"{device},audiodev=audio0"]
+        if driver == "none":
+            warnings.append(
+                "Tarjeta de sonido sin salida al host (audio driver «none»): "
+                "el invitado la detecta, pero no se oye."
+            )
 
     args += ["-device", video_devices[vm.video]]
 
@@ -632,8 +743,12 @@ __all__ = [
     "DISK_TIMEOUT_S",
     "DiskError",
     "IMPORT_TIMEOUT_S",
+    "AUDIO_DRIVERS",
     "MACHINE_BY_ARCH",
+    "NIC_DEVICES",
     "QCOW2_MAGIC",
+    "SOUND_DEVICES",
+    "SOUND_DEVICES_BY_ARCH",
     "QemuConfigError",
     "SKIPPED_BLOCK_PREFIXES",
     "VIDEO_DEVICES",
@@ -641,11 +756,13 @@ __all__ = [
     "BlockDevice",
     "build_args",
     "create_disk",
+    "default_audio_driver",
     "disk_info",
     "ensure_disk",
     "find_aarch64_firmware",
     "find_data_dir",
     "import_disk_image",
     "list_block_devices",
+    "list_bridges",
     "plan_launch",
 ]
