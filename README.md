@@ -29,6 +29,8 @@ Los principios no negociables de vibecBox son:
 
 - **Rendimiento bruto VirtIO/KVM nativo**: configuración optimizada para QEMU/KVM sin capas intermedias.
 - **Multi-arquitectura**: invitados x86_64 (KVM/TCG), aarch64 y riscv64 (TCG).
+- **Configuración con pestañas**: las VMs creadas se editan como en VirtualBox (General, Sistema, Almacenamiento, Audio, Red y Pantalla).
+- **Audio y red configurables**: AC97, HDA, ES1370 y Sound Blaster 16; NAT con reenvío SSH, adaptador puente en la red del host y tarjetas virtio-net, e1000, rtl8139 o ne2k_pci.
 - **Discos desde particiones reales**: crea una imagen qcow2 desde una partición o un disco del host, sin `sudo`.
 - **Sin libvirt**: totalmente autónomo, sin daemones de sistema.
 - **Sin VNC/SPICE**: la ventana es nativa de QEMU/GTK-SDL, sin framebuffer embebido.
@@ -120,6 +122,54 @@ invitados de la misma arquitectura que el host.
 Los binarios se buscan con `shutil.which()`; la barra de estado y el
 diagnóstico indican si faltan. Para un invitado aarch64/riscv64 usa una ISO
 `...-arm64.iso` / `...-riscv64.iso` (o una imagen preparada para QEMU).
+
+## Configurar una VM con pestañas
+
+El asistente se usa solo para crear la VM. Para cambiar una VM ya creada,
+`Máquina → Configuración` (o doble clic) abre una ventana con pestañas:
+
+| Pestaña | Ajustes |
+|---|---|
+| General | Nombre, ISO y notas |
+| Sistema | RAM, vCPU, arquitectura, tipo de máquina (`auto`, `q35`, `pc`, `virt`) y arranque |
+| Almacenamiento | Fichero de disco y tamaño (si el disco aún no existe) |
+| Audio | Tarjeta de sonido y salida del host |
+| Red | Modo, puente, puerto SSH y tarjeta de red |
+| Pantalla | Modelo de vídeo válido para la arquitectura |
+
+### Audio
+
+| Tarjeta | Dispositivo QEMU | Notas |
+|---|---|---|
+| AC97 | `AC97` | Por defecto en PCs antiguas; funciona en todas las arqs. |
+| Intel HD Audio | `ich9-intel-hda` + `hda-duplex` | Recomendada para invitados modernos. |
+| ES1370 | `ES1370` | Alternativa PCI clásica. |
+| Sound Blaster 16 | `sb16` | ISA: requiere `x86_64` y máquina `pc`. |
+
+La salida del host es automática (PipeWire si hay socket, ALSA si existe
+`/dev/snd`, si no `none` para que el invitado vea la tarjeta sin sonar). Se
+puede fijar por VM o con `VIBECBOX_AUDIO_DRIVER` (`none`, `pipewire`, `alsa`,
+`sdl`, `oss`, `jack`, `dbus`).
+
+### Red
+
+- **NAT (modo usuario)**: la VM sale a Internet. El campo «Puerto SSH en el
+  host» añade `hostfwd=tcp:127.0.0.1:<puerto>-:22`; después: `ssh -p <puerto> usuario@127.0.0.1`.
+- **Adaptador puente**: la VM toma una IP del **mismo rango que el host**.
+  Elige el puente (se listan los de `/sys/class/net/*/bridge`) y necesitas
+  `qemu-bridge-helper` instalado con permiso sobre ese puente. Sin privilegios
+  no se puede crear el puente desde vibecBox.
+- **Sin red**.
+- Tarjeta de red: `virtio-net` (recomendada), `e1000`, `rtl8139` o
+  `ne2k_pci` (las dos últimas para sistemas operativos antiguos).
+
+### Sistemas operativos clásicos (Windows 3.x / 9x)
+
+El backend ya admite máquina `pc` (i440FX), Sound Blaster 16, vídeo VGA
+estándar y tarjetas de red `rtl8139`/`ne2k_pci`. Para arrancar Windows 3.x/9x
+todavía falta añadir: disco y CD en bus **IDE** (`piix3-ide`) en vez de
+VirtIO, CPU clásica (`pentium`/`qemu32`, normalmente TCG), desactivar ACPI y
+el tablet USB, y opcionalmente disquetera. Sin eso, el invitado no ve el disco.
 
 ## Crear un disco desde una partición
 
