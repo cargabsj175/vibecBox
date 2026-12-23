@@ -413,6 +413,49 @@ def main(argv: list[str] | None = None) -> int:
         )
         store.delete(existing.id)
 
+        # Un plan inválido no debe escapar del slot ni dejar disco creado.
+        broken_host = gui.HostInfo(
+            ram_max_mb=4096,
+            cores_max=2,
+            kvm_ok=False,
+            qemu_path=None,
+            qemu_version=None,
+            img_version=None,
+            display=core.DisplaySupport(frozenset({"gtk"}), True),
+        )
+        broken_window = gui.MainWindow(broken_host, store)
+        broken_vm = models.VMConfig(name="VM con vídeo roto", video="qxl")
+        store.save(broken_vm)
+        broken_window.refresh()
+        broken_window._select_id(broken_vm.id)
+        critical_calls: list[str] = []
+        original_critical = gui.QMessageBox.critical
+
+        def fake_critical(_parent, _title, text, *args, **kwargs):
+            critical_calls.append(str(text))
+            return gui.QMessageBox.StandardButton.Ok
+
+        gui.QMessageBox.critical = fake_critical
+        escaped: Exception | None = None
+        try:
+            broken_window.start_vm()
+        except Exception as exc:  # noqa: BLE001 - el test comprueba que no ocurra
+            escaped = exc
+        finally:
+            gui.QMessageBox.critical = original_critical
+        check(
+            OK
+            if escaped is None
+            and critical_calls
+            and broken_vm.id not in broken_window.runners
+            and not broken_vm.resolved_disk_path().exists()
+            else FAIL,
+            "Fallo al iniciar no rompe la GUI",
+            critical_calls[-1] if critical_calls else f"excepción: {escaped}",
+        )
+        store.delete(broken_vm.id)
+        broken_window.deleteLater()
+
         # Host con capacidades degradadas.
         degraded_host = gui.HostInfo(
             ram_max_mb=0,

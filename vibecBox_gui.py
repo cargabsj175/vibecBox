@@ -1289,9 +1289,25 @@ class MainWindow(QMainWindow):
         backends = self.host.display.backends
         display = "gtk,window-close=on" if "gtk" in backends else "sdl"
 
+        # El plan de arranque se valida antes de crear el disco: si la
+        # configuración o el binario fallan, no se deja un disco huérfano y el
+        # error se muestra en vez de escapar del slot.
+        try:
+            active = runner.VMRunner(vm, self.host, display=display, parent=self)
+        except core.VibecBoxError as exc:
+            QMessageBox.critical(
+                self,
+                self.tr("No se pudo iniciar la máquina"),
+                self.tr(
+                    "La máquina «{name}» no puede arrancar:\n\n{error}"
+                ).format(name=vm.name, error=exc),
+            )
+            return
+
         try:
             disk = qemu.create_disk(vm)
         except (qemu.DiskError, core.VibecBoxError) as exc:
+            active.deleteLater()
             QMessageBox.critical(
                 self,
                 self.tr("No se pudo preparar el disco"),
@@ -1301,7 +1317,6 @@ class MainWindow(QMainWindow):
             )
             return
 
-        active = runner.VMRunner(vm, self.host, display=display, parent=self)
         active.started.connect(self._on_vm_started)
         active.state_changed.connect(self._on_vm_state)
         active.log_line.connect(self._on_log)
