@@ -17,6 +17,7 @@ import logging
 import os
 import sys
 import tempfile
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -48,6 +49,7 @@ def main(argv: list[str] | None = None) -> int:
 
         # Importar después de fijar el entorno: core resuelve rutas en llamada.
         import models
+        import qemu
         import vibecBox_core as core
 
         check(OK, "Entorno aislado", str(tmp_path))
@@ -512,6 +514,143 @@ def main(argv: list[str] | None = None) -> int:
         )
         store.delete(broken_vm.id)
         broken_window.deleteLater()
+
+        # Crear imagen desde partición (backend simulado) y VM asociada.
+        fake_device = qemu.BlockDevice(
+            name="sda1",
+            path="/dev/sda1",
+            size_bytes=2 * 1024**3,
+            is_partition=True,
+            readable=True,
+            model="Disco de prueba",
+        )
+        original_import = qemu.import_disk_image
+        imported_calls: list[tuple[str, str]] = []
+
+        def fake_import(source, destination, **kwargs):
+            imported_calls.append((str(source), str(destination)))
+            target = Path(destination)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            qemu.create_disk(
+                models.VMConfig(name="fake", disk_path=str(target), disk_gb=1)
+            )
+            return target
+
+        notices: list[str] = []
+        original_info = gui.QMessageBox.information
+        gui.QMessageBox.information = (
+            lambda _parent, _title, text, *a, **k: (
+                notices.append(str(text))
+                or gui.QMessageBox.StandardButton.Ok
+            )
+        )
+        gui.QMessageBox.critical = (
+            lambda _parent, _title, text, *a, **k: (
+                critical_calls.append(str(text))
+                or gui.QMessageBox.StandardButton.Ok
+            )
+        )
+        qemu.import_disk_image = fake_import
+        try:
+            imported_path = tmp_path / "importada.qcow2"
+            import_dialog = gui.ImportDiskDialog(
+                store, host, window, devices=[fake_device]
+            )
+            import_dialog.destination_edit.setText(str(imported_path))
+            import_dialog.name_edit.setText("VM importada")
+            import_dialog.accept()
+            worker = import_dialog._worker
+            if worker is not None:
+                worker.wait(60000)
+            for _ in range(300):
+                app.processEvents()
+                if import_dialog.result_vm is not None:
+                    break
+                time.sleep(0.01)
+            imported_vm = import_dialog.result_vm
+            check(
+                OK
+                if imported_vm is not None
+                and imported_vm.name == "VM importada"
+                and imported_vm.disk_path == str(imported_path)
+                and imported_vm.disk_gb == 1
+                and store.get(imported_vm.id) is not None
+                and imported_calls == [("/dev/sda1", str(imported_path))]
+                and notices
+                else FAIL,
+                "Importar imagen desde partición",
+                f"{imported_vm.name} · {imported_vm.disk_gb} GB"
+                if imported_vm
+                else "sin VM",
+            )
+            if imported_vm is not None:
+                store.delete(imported_vm.id)
+            import_dialog.deleteLater()
+
+            # Un fallo del backend se muestra y el diálogo sigue vivo.
+            failing_device = qemu.BlockDevice(
+                name="sda2",
+                path="/dev/sda2",
+                size_bytes=1024,
+                is_partition=True,
+                readable=True,
+            )
+
+            def failing_import(source, destination, **kwargs):
+                raise qemu.DiskError("fallo simulado")
+
+            qemu.import_disk_image = failing_import
+            critical_calls.clear()
+            error_dialog = gui.ImportDiskDialog(
+                store, host, window, devices=[failing_device]
+            )
+            error_dialog.destination_edit.setText(str(tmp_path / "error.qcow2"))
+            error_dialog.name_edit.setText("VM con error")
+            error_dialog.accept()
+            error_worker = error_dialog._worker
+            if error_worker is not None:
+                error_worker.wait(60000)
+            for _ in range(300):
+                app.processEvents()
+                if critical_calls:
+                    break
+                time.sleep(0.01)
+            check(
+                OK
+                if critical_calls
+                and error_dialog.result_vm is None
+                and error_dialog.buttons.isEnabled()
+                else FAIL,
+                "Importar: error mostrado",
+                critical_calls[-1] if critical_calls else "sin aviso",
+            )
+            error_dialog.reject()
+            error_dialog.deleteLater()
+        finally:
+            qemu.import_disk_image = original_import
+            gui.QMessageBox.information = original_info
+            gui.QMessageBox.critical = original_critical
+
+        unreadable = qemu.BlockDevice(
+            name="sda3",
+            path="/dev/sda3",
+            size_bytes=1024,
+            is_partition=True,
+            readable=False,
+        )
+        readonly_dialog = gui.ImportDiskDialog(
+            store, host, window, devices=[unreadable]
+        )
+        readonly_dialog.destination_edit.setText(str(tmp_path / "ro.qcow2"))
+        readonly_errors = readonly_dialog._errors()
+        check(
+            OK
+            if any("permiso de lectura" in error for error in readonly_errors)
+            else FAIL,
+            "Importar: origen sin permiso",
+            readonly_errors[0] if readonly_errors else "sin error",
+        )
+        readonly_dialog.deleteLater()
 
         # Host con capacidades degradadas.
         degraded_host = gui.HostInfo(

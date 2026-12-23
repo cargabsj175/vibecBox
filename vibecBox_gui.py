@@ -21,11 +21,21 @@ from pathlib import Path
 from typing import cast
 
 try:
-    from PyQt6.QtCore import QCoreApplication, QSettings, QSize, Qt, QT_VERSION_STR
+    from PyQt6.QtCore import (
+        QCoreApplication,
+        QObject,
+        QSettings,
+        QSize,
+        Qt,
+        QT_VERSION_STR,
+        QThread,
+        pyqtSignal,
+    )
     from PyQt6.QtGui import QAction, QColor, QFontDatabase, QIcon, QPainter, QPixmap
     from PyQt6.QtWidgets import (
         QAbstractItemView,
         QApplication,
+        QCheckBox,
         QComboBox,
         QDialog,
         QDialogButtonBox,
@@ -42,6 +52,7 @@ try:
         QMainWindow,
         QMessageBox,
         QPlainTextEdit,
+        QProgressDialog,
         QPushButton,
         QScrollArea,
         QSizePolicy,
@@ -237,6 +248,16 @@ def state_icon(state: models.VMState) -> QIcon:
 
 def standard_icon(widget: QWidget, pixmap: QStyle.StandardPixmap) -> QIcon:
     return widget.style().standardIcon(pixmap)
+
+
+def _format_size(size_bytes: int) -> str:
+    """Tamaño legible (GiB/MiB) para listar dispositivos de bloque."""
+    value = float(size_bytes)
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if value < 1024 or unit == "TiB":
+            return f"{int(value)} B" if unit == "B" else f"{value:.1f} {unit}"
+        value /= 1024
+    return f"{size_bytes} B"
 
 
 # --------------------------------------------------------------------------- #
@@ -853,6 +874,349 @@ class DiagnosticsDialog(QDialog):
 
 
 # --------------------------------------------------------------------------- #
+# Importar imagen desde una partición o disco real
+# --------------------------------------------------------------------------- #
+class _ImportWorker(QThread):
+    """Ejecuta la conversión qemu-img fuera del hilo de la interfaz."""
+
+    succeeded = pyqtSignal(str)
+    failed = pyqtSignal(str)
+
+    def __init__(
+        self, source: str, destination: str, parent: QObject | None = None
+    ) -> None:
+        super().__init__(parent)
+        self._source = source
+        self._destination = destination
+
+    def run(self) -> None:
+        try:
+            output = qemu.import_disk_image(
+                self._source, self._destination, force=True
+            )
+        except (qemu.DiskError, core.VibecBoxError) as exc:
+            self.failed.emit(str(exc))
+            return
+        self.succeeded.emit(str(output))
+
+
+class ImportDiskDialog(QDialog):
+    """Crea una imagen qcow2 a partir de una partición o disco real."""
+
+    def __init__(
+        self,
+        store: models.VMStore,
+        host: HostInfo,
+        parent: QWidget | None = None,
+        *,
+        devices: list[qemu.BlockDevice] | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.store = store
+        self.host = host
+        self._injected_devices = devices
+        self._devices: dict[str, qemu.BlockDevice] = {}
+        self.result_vm: models.VMConfig | None = None
+        self._worker: _ImportWorker | None = None
+        self._progress: QProgressDialog | None = None
+
+        self.setWindowTitle(self.tr("Crear imagen desde partición"))
+        self.resize(660, 340)
+
+        self.device_combo = QComboBox()
+        self.refresh_button = QPushButton(self.tr("Actualizar"))
+        self.refresh_button.clicked.connect(self.refresh_devices)
+        self.device_combo.currentIndexChanged.connect(self._refresh_hint)
+        device_row = QHBoxLayout()
+        device_row.addWidget(self.device_combo, 1)
+        device_row.addWidget(self.refresh_button)
+
+        self.device_info = QLabel("—")
+        self.device_info.setObjectName("EmptyLabel")
+        self.device_info.setWordWrap(True)
+
+        self.destination_edit = QLineEdit()
+        self.destination_edit.setPlaceholderText(
+            self.tr("/ruta/al/disco.qcow2")
+        )
+        self.destination_edit.textChanged.connect(self._refresh_hint)
+        browse = QPushButton(self.tr("Examinar…"))
+        browse.clicked.connect(self._pick_destination)
+        destination_row = QHBoxLayout()
+        destination_row.addWidget(self.destination_edit, 1)
+        destination_row.addWidget(browse)
+
+        self.vm_checkbox = QCheckBox(
+            self.tr("Crear una máquina virtual con esta imagen")
+        )
+        self.vm_checkbox.setChecked(True)
+        self.vm_checkbox.toggled.connect(self._on_vm_toggled)
+
+        self.name_edit = QLineEdit()
+        self.name_edit.setMaxLength(models.MAX_NAME_LENGTH)
+        self.name_edit.textChanged.connect(self._refresh_hint)
+
+        self.hint = QLabel()
+        self.hint.setObjectName("EmptyLabel")
+        self.hint.setWordWrap(True)
+
+        self.buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel
+        )
+        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setText(
+            self.tr("Crear imagen")
+        )
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+
+        form = QFormLayout()
+        form.addRow(self.tr("Origen:"), device_row)
+        form.addRow(self.device_info)
+        form.addRow(self.tr("Destino (qcow2):"), destination_row)
+        form.addRow(self.vm_checkbox)
+        form.addRow(self.tr("Nombre de la VM:"), self.name_edit)
+
+        layout = QVBoxLayout(self)
+        layout.addLayout(form)
+        layout.addWidget(self.hint)
+        layout.addWidget(self.buttons)
+
+        self.refresh_devices()
+        self._on_vm_toggled(self.vm_checkbox.isChecked())
+
+    # -- dispositivos ------------------------------------------------------- #
+    def refresh_devices(self) -> None:
+        """Rellena el selector con los discos y particiones del host."""
+        devices = (
+            list(self._injected_devices)
+            if self._injected_devices is not None
+            else qemu.list_block_devices()
+        )
+        self._devices = {device.path: device for device in devices}
+        previous = self.device_combo.currentData()
+        self.device_combo.blockSignals(True)
+        self.device_combo.clear()
+        for device in devices:
+            kind = (
+                self.tr("partición")
+                if device.is_partition
+                else self.tr("disco completo")
+            )
+            permission = (
+                self.tr("legible")
+                if device.readable
+                else self.tr("sin permiso de lectura")
+            )
+            self.device_combo.addItem(
+                self.tr("{path} — {size} ({kind}, {perm}) ").format(
+                    path=device.path,
+                    size=_format_size(device.size_bytes),
+                    kind=kind,
+                    perm=permission,
+                ).strip(),
+                device.path,
+            )
+        if previous:
+            index = self.device_combo.findData(previous)
+            if index >= 0:
+                self.device_combo.setCurrentIndex(index)
+        self.device_combo.blockSignals(False)
+
+        selected = self._selected_device()
+        if not self.destination_edit.text().strip() and selected is not None:
+            self.destination_edit.setText(str(self._suggest_destination(selected)))
+        if not self.name_edit.text().strip() and selected is not None:
+            self.name_edit.setText(selected.name)
+        self._refresh_hint()
+
+    def _selected_device(self) -> qemu.BlockDevice | None:
+        current = self.device_combo.currentData()
+        return self._devices.get(str(current)) if current else None
+
+    def _suggest_destination(self, device: qemu.BlockDevice) -> Path:
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        return core.data_home() / "disks" / f"{device.name}-{stamp}.qcow2"
+
+    def _pick_destination(self) -> None:
+        current = self.destination_edit.text().strip()
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            self.tr("Seleccionar imagen de destino"),
+            current or str(Path.home()),
+            self.tr("Imágenes qcow2 (*.qcow2);;Todos los ficheros (*)"),
+        )
+        if path:
+            target = Path(path)
+            self.destination_edit.setText(
+                str(target) if target.suffix else f"{target}.qcow2"
+            )
+
+    def _on_vm_toggled(self, checked: bool) -> None:
+        self.name_edit.setEnabled(checked)
+        self._refresh_hint()
+
+    # -- validación -------------------------------------------------------- #
+    def _errors(self) -> list[str]:
+        errors: list[str] = []
+        device = self._selected_device()
+        if device is None:
+            errors.append(self.tr("Selecciona una partición o un disco."))
+        elif not device.readable:
+            errors.append(
+                self.tr(
+                    "Sin permiso de lectura sobre {path}. Añade tu usuario al "
+                    "grupo «disk» o concede una ACL; vibecBox no usa sudo."
+                ).format(path=device.path)
+            )
+        destination = self.destination_edit.text().strip()
+        if not destination:
+            errors.append(self.tr("Indica el fichero de destino (.qcow2)."))
+        else:
+            dest = Path(destination).expanduser()
+            if dest.is_dir():
+                errors.append(
+                    self.tr("El destino es un directorio: {path}").format(path=dest)
+                )
+            elif device is not None and dest == Path(device.path):
+                errors.append(
+                    self.tr("El destino no puede ser el mismo dispositivo de origen.")
+                )
+        if self.vm_checkbox.isChecked():
+            errors.extend(
+                models.name_errors(
+                    self.name_edit.text(), existing_names=self.store.names()
+                )
+            )
+        return errors
+
+    def _refresh_hint(self) -> None:
+        device = self._selected_device()
+        if device is None:
+            self.device_info.setText("—")
+        else:
+            parts = [device.model or device.path]
+            if device.is_partition:
+                parts.append(
+                    self.tr(
+                        "Partición: la imagen contendrá solo esta partición y "
+                        "no la tabla de particiones del disco."
+                    )
+                )
+            self.device_info.setText("\n".join(parts))
+        errors = self._errors()
+        self.hint.setText(
+            "\n".join(errors)
+            if errors
+            else self.tr(
+                "El contenido se copia tal cual (raw → qcow2). La conversión "
+                "puede tardar según el tamaño del dispositivo."
+            )
+        )
+
+    # -- ejecución --------------------------------------------------------- #
+    def accept(self) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            return
+        errors = self._errors()
+        if errors:
+            QMessageBox.warning(
+                self, self.tr("Datos no válidos"), "\n• ".join(errors)
+            )
+            return
+        device = self._selected_device()
+        assert device is not None
+        destination = str(Path(self.destination_edit.text().strip()).expanduser())
+
+        self.buttons.setEnabled(False)
+        self._progress = QProgressDialog(
+            self.tr("Convirtiendo {src} en imagen qcow2…").format(src=device.path),
+            None,
+            0,
+            0,
+            self,
+        )
+        self._progress.setWindowTitle(self.tr("Crear imagen desde partición"))
+        self._progress.setWindowModality(Qt.WindowModality.WindowModal)
+        self._progress.setCancelButton(None)
+        self._progress.setMinimumDuration(0)
+        self._progress.setValue(0)
+        self._progress.show()
+
+        self._worker = _ImportWorker(device.path, destination, self)
+        self._worker.succeeded.connect(self._on_import_succeeded)
+        self._worker.failed.connect(self._on_import_failed)
+        self._worker.start()
+
+    def reject(self) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            return
+        super().reject()
+
+    def _close_progress(self) -> None:
+        if self._progress is not None:
+            self._progress.setValue(0)
+            self._progress.close()
+            self._progress.deleteLater()
+            self._progress = None
+        self.buttons.setEnabled(True)
+
+    def _on_import_succeeded(self, output: str) -> None:
+        self._close_progress()
+        if self.vm_checkbox.isChecked():
+            try:
+                vm = self._build_vm(Path(output))
+            except (OSError, ValueError, core.VibecBoxError) as exc:
+                QMessageBox.warning(
+                    self, self.tr("No se pudo crear la VM"), str(exc)
+                )
+                return
+            self.result_vm = vm
+        QMessageBox.information(
+            self,
+            self.tr("Imagen creada"),
+            self.tr("La imagen se creó en:\n{path}").format(path=output),
+        )
+        super().accept()
+
+    def _on_import_failed(self, message: str) -> None:
+        self._close_progress()
+        QMessageBox.critical(
+            self, self.tr("No se pudo crear la imagen"), message
+        )
+
+    def _build_vm(self, image: Path) -> models.VMConfig:
+        disk_gb = 20
+        try:
+            info = qemu.disk_info(image)
+            virtual = info.get("virtual-size")
+            if isinstance(virtual, int) and virtual > 0:
+                disk_gb = max(
+                    models.MIN_DISK_GB,
+                    min(
+                        models.MAX_DISK_GB,
+                        -(-virtual // 1024**3),
+                    ),
+                )
+        except (qemu.DiskError, core.VibecBoxError):
+            pass
+        vm = models.VMConfig(
+            name=self.name_edit.text().strip(),
+            disk_gb=disk_gb,
+            disk_path=str(image),
+        )
+        errors = vm.validate(
+            ram_max_mb=self.host.effective_ram_max_mb,
+            cores_max=self.host.effective_cores_max,
+            existing_names=self.store.names(),
+        )
+        if errors:
+            raise ValueError("; ".join(errors))
+        self.store.save(vm)
+        return vm
+
+
+# --------------------------------------------------------------------------- #
 # Ventana principal
 # --------------------------------------------------------------------------- #
 class MainWindow(QMainWindow):
@@ -941,6 +1305,16 @@ class MainWindow(QMainWindow):
         )
         self.act_delete.triggered.connect(self.delete_vm)
 
+        self.act_import = QAction(
+            self.tr("Crear imagen desde &partición…"), self
+        )
+        self.act_import.setStatusTip(
+            self.tr(
+                "Crear un disco qcow2 a partir de una partición o un disco real"
+            )
+        )
+        self.act_import.triggered.connect(self.import_disk)
+
         self.act_refresh = QAction(
             standard_icon(self, QStyle.StandardPixmap.SP_BrowserReload),
             self.tr("A&ctualizar"),
@@ -965,6 +1339,7 @@ class MainWindow(QMainWindow):
         bar = self.menuBar()
         file_menu = bar.addMenu(self.tr("&Archivo"))
         file_menu.addAction(self.act_new)
+        file_menu.addAction(self.act_import)
         file_menu.addSeparator()
         file_menu.addAction(self.act_quit)
 
@@ -1343,6 +1718,18 @@ class MainWindow(QMainWindow):
         if wizard.exec() == QWizard.DialogCode.Accepted and wizard.result_config:
             self.refresh()
             self._select_id(wizard.result_config.id)
+
+    def import_disk(self) -> None:
+        dialog = ImportDiskDialog(self.store, self.host, self)
+        if dialog.exec() == QDialog.DialogCode.Accepted and dialog.result_vm:
+            self.refresh()
+            self._select_id(dialog.result_vm.id)
+            self.statusBar().showMessage(
+                self.tr("Imagen creada: {path}").format(
+                    path=dialog.result_vm.disk_path
+                ),
+                6000,
+            )
 
     def delete_vm(self) -> None:
         vm = self.selected_vm()
