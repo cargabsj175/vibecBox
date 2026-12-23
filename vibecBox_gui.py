@@ -15,7 +15,7 @@ import argparse
 import logging
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import cast
@@ -139,6 +139,22 @@ class HostInfo:
     img_version: str | None
     display: core.DisplaySupport | None
     ram_error: str | None = None
+    qemu_by_arch: dict[str, str | None] = field(default_factory=dict)
+    display_by_arch: dict[str, core.DisplaySupport | None] = field(
+        default_factory=dict
+    )
+
+    def qemu_for(self, arch: str) -> str | None:
+        """Binario de QEMU para ``arch`` (cae al de x86_64 si falta el mapa)."""
+        if arch in self.qemu_by_arch:
+            return self.qemu_by_arch[arch]
+        return self.qemu_path if arch == models.DEFAULT_ARCH else None
+
+    def display_for(self, arch: str) -> core.DisplaySupport | None:
+        """Capacidad de vídeo del binario de ``arch``."""
+        if arch in self.display_by_arch:
+            return self.display_by_arch[arch]
+        return self.display if arch == models.DEFAULT_ARCH else None
 
     @property
     def effective_ram_max_mb(self) -> int:
@@ -178,6 +194,17 @@ def load_host_info() -> HostInfo:
     qemu_img = core.describe_binary(core.QEMU_IMG)
     display = core.display_backends(qemu.path) if qemu.path else None
 
+    qemu_by_arch: dict[str, str | None] = {}
+    display_by_arch: dict[str, core.DisplaySupport | None] = {}
+    for arch in models.ARCHES:
+        if arch == models.DEFAULT_ARCH:
+            qemu_by_arch[arch] = qemu.path
+            display_by_arch[arch] = display
+            continue
+        path = core.resolve_binary(core.qemu_binary_for(arch))
+        qemu_by_arch[arch] = path
+        display_by_arch[arch] = core.display_backends(path) if path else None
+
     return HostInfo(
         ram_max_mb=ram_max,
         cores_max=core.get_cores_max(),
@@ -187,6 +214,8 @@ def load_host_info() -> HostInfo:
         img_version=qemu_img.version,
         display=display,
         ram_error=ram_error,
+        qemu_by_arch=qemu_by_arch,
+        display_by_arch=display_by_arch,
     )
 
 
@@ -435,6 +464,24 @@ class ConnectionPage(QWizardPage):
             self.tr("Valores VirtIO recomendados para el mejor rendimiento.")
         )
 
+        self.arch = QComboBox()
+        for arch in models.ARCHES:
+            label = (
+                arch
+                if arch == models.DEFAULT_ARCH
+                else self.tr("{arch} (emulada, TCG)").format(arch=arch)
+            )
+            self.arch.addItem(label, arch)
+
+        self.arch_note = QLabel(
+            self.tr(
+                "Solo la arquitectura del host ({host}) puede usar KVM; las "
+                "demás se emulan con TCG (más lentas)."
+            ).format(host=core.host_arch() or self.tr("desconocida"))
+        )
+        self.arch_note.setObjectName("EmptyLabel")
+        self.arch_note.setWordWrap(True)
+
         self.network = QComboBox()
         self.network.addItem(self.tr("NAT (modo usuario)"), "user")
         self.network.addItem(
@@ -443,19 +490,39 @@ class ConnectionPage(QWizardPage):
         self.network.addItem(self.tr("Sin red"), "none")
 
         self.video = QComboBox()
-        self.video.addItem(self.tr("virtio-vga (recomendado)"), "virtio-vga")
-        self.video.addItem(self.tr("virtio-gpu"), "virtio-gpu")
-        self.video.addItem(self.tr("VGA estándar"), "std")
-
         self.boot = QComboBox()
         self.boot.addItem(self.tr("Disco duro"), "disk")
         self.boot.addItem(self.tr("CD/ISO"), "cdrom")
         self.boot.addItem(self.tr("Red (PXE)"), "network")
 
+        self.arch.currentIndexChanged.connect(self._refresh_video)
+        self._refresh_video()
+
         layout = QFormLayout(self)
+        layout.addRow(self.tr("Arquitectura:"), self.arch)
+        layout.addRow(self.arch_note)
         layout.addRow(self.tr("Red:"), self.network)
         layout.addRow(self.tr("Vídeo:"), self.video)
         layout.addRow(self.tr("Arranque:"), self.boot)
+
+    def _refresh_video(self) -> None:
+        """Ofrece solo los modelos de vídeo que la arquitectura elegida admite."""
+        arch = str(self.arch.currentData())
+        previous = self.video.currentData()
+        labels = {
+            "virtio-vga": self.tr("virtio-vga (recomendado)"),
+            "virtio-gpu": self.tr("virtio-gpu"),
+            "std": self.tr("VGA estándar"),
+        }
+        self.video.blockSignals(True)
+        self.video.clear()
+        for model in models.VIDEO_MODELS_BY_ARCH.get(arch, ()):
+            self.video.addItem(labels[model], model)
+        index = self.video.findData(previous) if previous else -1
+        if index < 0:
+            index = self.video.findData(models.default_video_for(arch))
+        self.video.setCurrentIndex(max(0, index))
+        self.video.blockSignals(False)
 
     def isComplete(self) -> bool:
         return True
@@ -526,6 +593,8 @@ class VMWizard(QWizard):
         self.storage_page.disk_spin.setValue(
             max(models.MIN_DISK_GB, min(vm.disk_gb, models.MAX_DISK_GB))
         )
+        self._select(self.connection_page.arch, vm.arch)
+        self.connection_page._refresh_video()
         self._select(self.connection_page.network, vm.network)
         self._select(self.connection_page.video, vm.video)
         self._select(self.connection_page.boot, vm.boot_order)
@@ -556,6 +625,7 @@ class VMWizard(QWizard):
             disk_gb=self.storage_page.disk_spin.value(),
             disk_path=disk_path,
             iso_path=iso,
+            arch=str(self.connection_page.arch.currentData()),
             network=str(self.connection_page.network.currentData()),
             video=str(self.connection_page.video.currentData()),
             boot_order=str(self.connection_page.boot.currentData()),
@@ -644,6 +714,11 @@ class DiagnosticsDialog(QDialog):
                 platform=snapshot.get("platform", self.tr("desconocida"))
             )
         )
+        host_arch = snapshot.get("host_arch")
+        if host_arch:
+            lines.append(
+                self.tr("Arquitectura host: {arch}").format(arch=host_arch)
+            )
         lines.append("")
 
         kvm = snapshot.get("kvm")
@@ -718,6 +793,21 @@ class DiagnosticsDialog(QDialog):
                     )
         else:
             lines.append(self.tr("Binarios:          no comprobados"))
+
+        arch_binaries = snapshot.get("arch_binaries")
+        if isinstance(arch_binaries, dict):
+            for arch in models.ARCHES:
+                status = arch_binaries.get(arch)
+                if not isinstance(status, core.BinaryStatus):
+                    continue
+                lines.append(
+                    self.tr("QEMU {arch}: {path} | {version}").format(
+                        arch=arch,
+                        path=status.path or self.tr("no encontrado"),
+                        version=status.version
+                        or self.tr("versión desconocida"),
+                    )
+                )
 
         display = snapshot.get("qemu_display")
         if display is None:
@@ -959,6 +1049,7 @@ class MainWindow(QMainWindow):
         for key, title in (
             ("name", "Nombre"),
             ("state", "Estado"),
+            ("arch", "Arquitectura"),
             ("ram", "Memoria"),
             ("vcpus", "Procesadores"),
             ("disk", "Disco"),
@@ -1063,6 +1154,24 @@ class MainWindow(QMainWindow):
                 )
             )
         )
+        for arch in models.ARCHES:
+            if arch == models.DEFAULT_ARCH:
+                continue
+            available = self.host.qemu_for(arch) is not None
+            arch_label = QLabel(
+                self.tr("{arch}: {state}").format(
+                    arch=arch,
+                    state=self.tr("sí") if available else self.tr("no"),
+                )
+            )
+            arch_label.setToolTip(
+                self.tr("QEMU para {binary}").format(
+                    binary=core.qemu_binary_for(arch)
+                )
+            )
+            if not available:
+                arch_label.setStyleSheet("color: #7b8798;")
+            bar.addPermanentWidget(arch_label)
 
         version = (
             self.host.qemu_version or self.tr("QEMU no encontrado")
@@ -1194,6 +1303,11 @@ class MainWindow(QMainWindow):
         values = {
             "name": vm.name,
             "state": self.tr(vm.state.label),
+            "arch": (
+                vm.arch
+                if vm.arch == core.host_arch()
+                else self.tr("{arch} (emulada)").format(arch=vm.arch)
+            ),
             "ram": self.tr("{ram} MB").format(ram=vm.ram_mb),
             "vcpus": self.tr("{vcpus} vCPU").format(vcpus=vm.vcpus),
             "disk": self.tr("{disk} GB (qcow2)").format(disk=vm.disk_gb),
@@ -1262,18 +1376,22 @@ class MainWindow(QMainWindow):
         if self._is_running(vm.id):
             return
 
-        if self.host.display is None or not self.host.display.probed:
+        display_support = self.host.display_for(vm.arch)
+        if display_support is None or not display_support.probed:
             QMessageBox.warning(
                 self,
                 self.tr("No se pudo comprobar el vídeo"),
                 self.tr(
-                    "No se pudo consultar `-display help` en el QEMU resuelto.\n"
-                    "Instala QEMU de la distro y vuelve a intentarlo."
+                    "No se pudo consultar `-display help` en el QEMU resuelto "
+                    "para {arch} ({binary}).\n"
+                    "Instala QEMU para esa arquitectura y vuelve a intentarlo."
+                ).format(
+                    arch=vm.arch, binary=core.qemu_binary_for(vm.arch)
                 ),
             )
             return
 
-        if not self.host.display.has_window_backend:
+        if not display_support.has_window_backend:
             QMessageBox.warning(
                 self,
                 self.tr("QEMU sin ventana nativa"),
@@ -1286,14 +1404,20 @@ class MainWindow(QMainWindow):
             )
             return
 
-        backends = self.host.display.backends
+        backends = display_support.backends
         display = "gtk,window-close=on" if "gtk" in backends else "sdl"
 
         # El plan de arranque se valida antes de crear el disco: si la
         # configuración o el binario fallan, no se deja un disco huérfano y el
         # error se muestra en vez de escapar del slot.
         try:
-            active = runner.VMRunner(vm, self.host, display=display, parent=self)
+            active = runner.VMRunner(
+                vm,
+                self.host,
+                display=display,
+                qemu_path=self.host.qemu_for(vm.arch),
+                parent=self,
+            )
         except core.VibecBoxError as exc:
             QMessageBox.critical(
                 self,

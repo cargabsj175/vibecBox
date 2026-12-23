@@ -413,6 +413,63 @@ def main(argv: list[str] | None = None) -> int:
         )
         store.delete(existing.id)
 
+        # Asistente multi-arquitectura: vídeo válido por arquitectura.
+        arch_wizard = gui.VMWizard(store, host, window)
+        arch_page = arch_wizard.connection_page
+        arch_page.arch.setCurrentIndex(arch_page.arch.findData("aarch64"))
+        aarch64_videos = [
+            arch_page.video.itemData(index)
+            for index in range(arch_page.video.count())
+        ]
+        arch_wizard.name_page.name_edit.setText("VM aarch64")
+        aarch64_config = arch_wizard._build_config()
+        store.save(aarch64_config)
+        aarch64_errors = aarch64_config.validate(
+            ram_max_mb=host.effective_ram_max_mb,
+            cores_max=host.effective_cores_max,
+        )
+        check(
+            OK
+            if aarch64_videos == ["virtio-gpu"]
+            and aarch64_config.arch == "aarch64"
+            and aarch64_config.video == "virtio-gpu"
+            and not aarch64_errors
+            else FAIL,
+            "Asistente aarch64",
+            f"vídeos={aarch64_videos} · arch={aarch64_config.arch}",
+        )
+        wrong_video = models.VMConfig(
+            name="VM aarch64 rota", arch="aarch64", video="virtio-vga"
+        )
+        wrong_errors = wrong_video.validate(
+            ram_max_mb=host.effective_ram_max_mb,
+            cores_max=host.effective_cores_max,
+        )
+        check(
+            OK if wrong_errors else FAIL,
+            "Validación de vídeo por arquitectura",
+            wrong_errors[0]
+            if wrong_errors
+            else "virtio-vga aceptado en aarch64",
+        )
+        store.delete(aarch64_config.id)
+
+        arch_loaded = models.VMConfig(
+            name="VM riscv", arch="riscv64", video="virtio-vga"
+        )
+        store.save(arch_loaded)
+        riscv_wizard = gui.VMWizard(store, host, window, existing=arch_loaded)
+        riscv_page = riscv_wizard.connection_page
+        check(
+            OK
+            if riscv_page.arch.currentData() == "riscv64"
+            and riscv_page.video.currentData() == "virtio-vga"
+            else FAIL,
+            "Wizard _load arquitectura",
+            f"{riscv_page.arch.currentData()} · {riscv_page.video.currentData()}",
+        )
+        store.delete(arch_loaded.id)
+
         # Un plan inválido no debe escapar del slot ni dejar disco creado.
         broken_host = gui.HostInfo(
             ram_max_mb=4096,
