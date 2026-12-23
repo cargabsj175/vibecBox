@@ -28,6 +28,8 @@ Los principios no negociables de vibecBox son:
 ## Características
 
 - **Rendimiento bruto VirtIO/KVM nativo**: configuración optimizada para QEMU/KVM sin capas intermedias.
+- **Multi-arquitectura**: invitados x86_64 (KVM/TCG), aarch64 y riscv64 (TCG).
+- **Discos desde particiones reales**: crea una imagen qcow2 desde una partición o un disco del host, sin `sudo`.
 - **Sin libvirt**: totalmente autónomo, sin daemones de sistema.
 - **Sin VNC/SPICE**: la ventana es nativa de QEMU/GTK-SDL, sin framebuffer embebido.
 - **Descubrimiento de binarios**: `shutil.which()` + directorio gestionado por el usuario.
@@ -101,6 +103,40 @@ for s in 16 32 48 64 128 256; do
     --export-width="$s" --export-height="$s"
 done
 ```
+
+## Multi-arquitectura
+
+Cada VM elige su arquitectura en el asistente: **x86_64** (la del host, con
+KVM si está disponible), **aarch64** y **riscv64**. Los invitados de otra
+arquitectura se emulan con **TCG** (`-cpu max`), porque KVM solo acelera
+invitados de la misma arquitectura que el host.
+
+| Arquitectura | Binario | Máquina | Vídeo | Firmware |
+|---|---|---|---|---|
+| x86_64 | `qemu-system-x86_64` | `q35` | virtio-vga, virtio-gpu, VGA | BIOS de QEMU |
+| aarch64 | `qemu-system-aarch64` | `virt` | virtio-gpu-pci | UEFI EDK2 (`edk2-aarch64-code.fd`), rutas de distro o `VIBECBOX_AARCH64_FIRMWARE` |
+| riscv64 | `qemu-system-riscv64` | `virt` | virtio-vga, virtio-gpu-pci | OpenSBI que QEMU carga por su cuenta |
+
+Los binarios se buscan con `shutil.which()`; la barra de estado y el
+diagnóstico indican si faltan. Para un invitado aarch64/riscv64 usa una ISO
+`...-arm64.iso` / `...-riscv64.iso` (o una imagen preparada para QEMU).
+
+## Crear un disco desde una partición
+
+`Archivo → Crear imagen desde partición…` lista los discos y particiones de
+`/sys/class/block`, convierte el origen (raw) a qcow2 con
+`qemu-img convert -f raw -O qcow2` y, si lo pides, crea una VM que usa esa
+imagen como disco.
+
+- No usa `sudo`: el usuario necesita permiso de lectura sobre el dispositivo
+  (grupo `disk` o una ACL); si falta, el diálogo lo indica.
+- La conversión corre fuera del hilo de la interfaz y se escribe en un
+  `.part` que se valida (magic qcow2) antes de reemplazar el destino.
+- Una partición suelta no incluye la tabla de particiones: para arrancar
+  suele hacer falta convertir el disco completo o un gestor de arranque
+  propio.
+- Equivalente por línea de comandos:
+  `qemu-img convert -f raw -O qcow2 /dev/sdXn ~/.local/share/vibecBox/disks/particion.qcow2`.
 
 ## Correr los tests
 
