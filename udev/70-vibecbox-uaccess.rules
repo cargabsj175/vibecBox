@@ -1,0 +1,18 @@
+# vibecBox — acceso del usuario de la sesión a CD y medios extraíbles
+#
+# Regla opcional de udev. No la instala vibecBox ni la aplicación usa sudo:
+# se copia a /etc/udev/rules.d/ una vez, con root (ver README.md).
+#
+# systemd-logind aplica la etiqueta uaccess: concede una ACL de lectura y
+# escritura al usuario de la sesión local activa mientras el dispositivo está
+# conectado. Al cerrar la sesión, la ACL se retira. No da acceso a discos
+# fijos ni a otros usuarios del sistema.
+
+# Unidades de CD/DVD (incluidas las virtuales y las USB).
+SUBSYSTEM=="block", ENV{ID_CDROM}=="1", TAG+="uaccess"
+
+# Memoria USB, tarjetas SD/CF y lápices USB.
+SUBSYSTEM=="block", ENV{ID_DRIVE_FLASH}=="1", TAG+="uaccess"
+SUBSYSTEM=="block", ENV{ID_DRIVE_THUMB}=="1", TAG+="uaccess"
+SUBSYSTEM=="block", ENV{ID_DRIVE_FLASH_SD}=="1", TAG+="uaccess"
+SUBSYSTEM=="block", ENV{ID_DRIVE_FLASH_CF}=="1", TAG+="uaccess"

@@ -16,9 +16,3 @@ Ideas pendientes, de más útil a menos.
 6. **Exportar e importar máquinas**: exportar una VM a un paquete (un `.tar`
    con `vm.ini`, el disco `qcow2` y los datos necesarios) e importarlo en
    otra instalación, con opción de nueva ruta y nuevo UUID.
-7. **Permisos de dispositivos**: añadir una regla udev con
-   `TAG+="uaccess"` para unidades de CD y medios extraíbles. La aplica
-   `systemd-logind` al usuario de la sesión activa: no necesita ayudante con
-   root, setuid ni polkit propio. Para archivos de imagen fuera de `$HOME` se
-   mantiene la pista de `setfacl`. No se recomienda dar acceso general a
-   discos fijos.

@@ -235,6 +235,32 @@ imagen como disco.
 - Equivalente por línea de comandos:
   `qemu-img convert -f raw -O qcow2 /dev/sdXn ~/.local/share/vibecBox/disks/particion.qcow2`.
 
+## Acceso a CD y medios extraíbles (regla udev opcional)
+
+Para usar un CD/DVD (`/dev/sr0`) o un disco USB como disco o ISO de una VM,
+vibecBox necesita permiso de lectura sobre el dispositivo. El archivo
+`udev/70-vibecbox-uaccess.rules` añade la etiqueta `uaccess` a unidades de CD y
+medios extraíbles. La regla la aplica `systemd-logind`: da una ACL de lectura y
+escritura al usuario de la sesión local activa y la retira al cerrar sesión. No
+da acceso a discos fijos ni a otros usuarios.
+
+La regla es opcional y se instala una sola vez con root. vibecBox nunca
+instala reglas udev ni ejecuta `sudo`; la app sigue corriendo con los permisos
+del usuario:
+
+```bash
+sudo install -Dm644 udev/70-vibecbox-uaccess.rules \
+  /etc/udev/rules.d/70-vibecbox-uaccess.rules
+sudo udevadm control --reload-rules
+sudo udevadm trigger --subsystem-match=block
+```
+
+Después conecta de nuevo el medio o reinicia la sesión y comprueba la ACL con
+`getfacl /dev/sr0` (o el dispositivo de tu USB). Si el archivo está fuera de
+`$HOME` y no lo cubre la regla (por ejemplo, una ISO en otra partición), sigue
+haciendo falta la pista de `sudo setfacl -m u:$USER:r <ruta>` que muestra el
+diálogo de importar imagen.
+
 ## Correr los tests
 
 La suite de tests se ejecuta desde el directorio raíz del proyecto:
