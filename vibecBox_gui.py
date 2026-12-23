@@ -2024,7 +2024,7 @@ class MainWindow(QMainWindow):
         self.runners: dict[str, runner.VMRunner] = {}
 
         self.setWindowTitle(
-            self.tr("vibecBox — vivi is not VirtualBox")
+            self.tr("vibecBox — vibecBox is not VirtualBox")
         )
         self.resize(1080, 680)
         self.setMinimumSize(880, 520)
