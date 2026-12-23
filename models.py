@@ -28,6 +28,8 @@ MIN_RAM_MB: Final[int] = 16
 MIN_DISK_GB: Final[int] = 1
 MAX_DISK_GB: Final[int] = 4096
 MAX_NAME_LENGTH: Final[int] = 64
+# Imagen de disquete estándar de 1,44 MB (80 pistas, 18 sectores, 2 caras).
+FLOPPY_SIZE_BYTES: Final[int] = 1474560
 
 ARCHES: Final[tuple[str, ...]] = ("x86_64", "aarch64", "riscv64")
 DEFAULT_ARCH: Final[str] = "x86_64"
@@ -97,7 +99,7 @@ VIDEO_MODELS: Final[tuple[str, ...]] = (
     "cirrus",
     "vmware",
 )
-BOOT_ORDERS: Final[tuple[str, ...]] = ("disk", "cdrom", "network")
+BOOT_ORDERS: Final[tuple[str, ...]] = ("disk", "cdrom", "network", "floppy")
 
 _SLUG_RE: Final[re.Pattern[str]] = re.compile(r"[^a-z0-9._-]+")
 _NAME_FORBIDDEN: Final[frozenset[str]] = frozenset({"/", "\\", "\0"})
@@ -211,6 +213,35 @@ def iso_path_errors(
     return []
 
 
+def floppy_path_errors(
+    floppy_path: str | None, *, check_paths: bool = False
+) -> list[str]:
+    """Errores de la imagen de disquete (vacío = sin disquetera)."""
+    if not floppy_path:
+        return []
+    floppy = Path(floppy_path).expanduser()
+    if not floppy.exists():
+        return [f"La imagen de disquete no existe: {floppy}"]
+    if not floppy.is_file():
+        return [f"La imagen de disquete no es un fichero: {floppy}"]
+    errors: list[str] = []
+    if check_paths and floppy.suffix.lower() != ".img":
+        errors.append(
+            "La imagen de disquete debe tener extensión .img."
+        )
+    try:
+        size = floppy.stat().st_size
+    except OSError as exc:
+        errors.append(f"No se pudo leer la imagen de disquete: {exc}")
+    else:
+        if size != FLOPPY_SIZE_BYTES:
+            errors.append(
+                "La imagen de disquete debe medir 1,44 MB "
+                f"({FLOPPY_SIZE_BYTES} bytes); mide {size} bytes."
+            )
+    return errors
+
+
 @dataclass
 class VMConfig:
     """Definición declarativa de una VM. No conoce QEMU ni Qt."""
@@ -221,6 +252,7 @@ class VMConfig:
     disk_gb: int = 20
     disk_path: str = ""
     iso_path: str | None = None
+    floppy_path: str | None = None
     arch: str = DEFAULT_ARCH
     network: str = "user"
     bridge_name: str = ""
@@ -346,6 +378,14 @@ class VMConfig:
             errors.extend(
                 iso_path_errors(self.iso_path, check_paths=check_paths)
             )
+        if self.floppy_path:
+            if self.arch != "x86_64":
+                errors.append(
+                    "La disquetera solo está disponible en x86_64."
+                )
+            errors.extend(
+                floppy_path_errors(self.floppy_path, check_paths=check_paths)
+            )
 
         if self.template:
             template_errors = self._template_limit_errors()
@@ -418,6 +458,7 @@ class VMConfig:
             "disk_gb": self.disk_gb,
             "disk_path": self.disk_path,
             "iso_path": self.iso_path,
+            "floppy_path": self.floppy_path,
             "arch": self.arch,
             "machine": self.machine,
             "network": self.network,
@@ -452,6 +493,8 @@ class VMConfig:
         disk_path = str(data.get("disk_path") or "")
         iso_value = data.get("iso_path")
         iso_path = str(iso_value).strip() if iso_value else None
+        floppy_value = data.get("floppy_path")
+        floppy_path = str(floppy_value).strip() if floppy_value else None
 
         return cls(
             name=str(data.get("name") or ""),
@@ -460,6 +503,7 @@ class VMConfig:
             disk_gb=int(data.get("disk_gb", 20)),
             disk_path=disk_path,
             iso_path=iso_path,
+            floppy_path=floppy_path,
             arch=str(data.get("arch") or DEFAULT_ARCH),
             machine=str(data.get("machine") or "auto"),
             network=str(data.get("network", "user")),
@@ -559,6 +603,7 @@ __all__ = [
     "DEFAULT_ARCH",
     "DEFAULT_MACHINE_BY_ARCH",
     "DEFAULT_VIDEO_BY_ARCH",
+    "FLOPPY_SIZE_BYTES",
     "MACHINES_BY_ARCH",
     "MAX_DISK_GB",
     "MAX_NAME_LENGTH",
@@ -576,6 +621,7 @@ __all__ = [
     "bridge_name_errors",
     "default_machine_for",
     "default_video_for",
+    "floppy_path_errors",
     "iso_path_errors",
     "name_errors",
     "slugify",

@@ -312,6 +312,10 @@ def main(argv: list[str] | None = None) -> int:
         good_iso.write_bytes(b"")
         wrong_iso = tmp_path / "instalacion.txt"
         wrong_iso.write_bytes(b"")
+        good_floppy = tmp_path / "disquete.img"
+        good_floppy.write_bytes(b"\x00" * models.FLOPPY_SIZE_BYTES)
+        bad_floppy = tmp_path / "disquete-corto.img"
+        bad_floppy.write_bytes(b"\x00" * 10)
 
         page = wizard.name_page
         page.name_edit.setText("VM con ISO")
@@ -336,6 +340,21 @@ def main(argv: list[str] | None = None) -> int:
             OK if page.isComplete() else FAIL,
             "ISO válida en página",
             str(good_iso),
+        )
+
+        page.floppy_edit.setText(str(bad_floppy))
+        check(
+            OK
+            if not page.isComplete() and "1,44" in page.hint.text()
+            else FAIL,
+            "Disquete de tamaño incorrecto",
+            page.hint.text(),
+        )
+        page.floppy_edit.setText(str(good_floppy))
+        check(
+            OK if page.isComplete() else FAIL,
+            "Disquete 1,44 MB válido",
+            str(good_floppy),
         )
 
         page.iso_edit.clear()
@@ -393,6 +412,7 @@ def main(argv: list[str] | None = None) -> int:
             if accepted is not None
             and not warnings
             and store.get(accepted.id) is not None
+            and accepted.floppy_path == str(good_floppy)
             else FAIL,
             "accept guarda VM válida",
             accepted.name if accepted else "no aceptada",
@@ -407,6 +427,7 @@ def main(argv: list[str] | None = None) -> int:
             vcpus=3,
             disk_gb=40,
             iso_path=str(good_iso),
+            floppy_path=str(good_floppy),
             network="bridge",
             video="virtio-gpu",
             boot_order="cdrom",
@@ -419,6 +440,7 @@ def main(argv: list[str] | None = None) -> int:
             and edit.resources_page.ram_spin.value() == 1536
             and edit.resources_page.cpu_spin.value() == 3
             and edit.storage_page.disk_spin.value() == 40
+            and edit.name_page.floppy_edit.text() == str(good_floppy)
             and edit.connection_page.network.currentData() == "bridge"
             and edit.connection_page.video.currentData() == "virtio-gpu"
             and edit.connection_page.boot.currentData() == "cdrom"
@@ -438,6 +460,7 @@ def main(argv: list[str] | None = None) -> int:
             OK
             if rebuilt.id == existing.id
             and rebuilt.iso_path == str(good_iso)
+            and rebuilt.floppy_path == str(good_floppy)
             and rebuilt.network == "bridge"
             else FAIL,
             "Wizard _build_config conserva id",
@@ -451,6 +474,7 @@ def main(argv: list[str] | None = None) -> int:
             ram_mb=1024,
             vcpus=1,
             disk_gb=8,
+            floppy_path=str(good_floppy),
             network="user",
             ssh_port=2222,
             nic="e1000",
@@ -474,6 +498,7 @@ def main(argv: list[str] | None = None) -> int:
         check(
             OK
             if settings.name_edit.text() == configured.name
+            and settings.floppy_edit.text() == str(good_floppy)
             and settings.ram_spin.value() == 1024
             and settings.cpu_spin.value() == 1
             and settings.disk_spin.value() == 8
@@ -532,6 +557,7 @@ def main(argv: list[str] | None = None) -> int:
             and saved_settings.bridge_name == "br0"
             and saved_settings.ssh_port == 0
             and saved_settings.nic == "rtl8139"
+            and saved_settings.floppy_path == str(good_floppy)
             else FAIL,
             "Configuración guarda cambios",
             "sb16 · pc · bridge br0 · rtl8139",
@@ -706,6 +732,41 @@ def main(argv: list[str] | None = None) -> int:
             else FAIL,
             "Buses de almacenamiento",
             ", ".join(str(item) for item in bus_items),
+        )
+        boot_items = [
+            tpl_con.boot.itemData(index)
+            for index in range(tpl_con.boot.count())
+        ]
+        check(
+            OK
+            if boot_items == ["disk", "cdrom", "network", "floppy"]
+            else FAIL,
+            "Arranque con disquete",
+            ", ".join(str(item) for item in boot_items),
+        )
+        dos_wizard = gui.VMWizard(store, host, window)
+        dos_page = dos_wizard.name_page
+        dos_index = dos_page.template_combo.findData("dos")
+        dos_page.template_combo.setCurrentIndex(dos_index)
+        dos_page.name_edit.setText("MS-DOS de prueba")
+        dos_page.floppy_edit.setText(str(good_floppy))
+        dos_config = dos_wizard._build_config()
+        dos_errors = dos_config.validate(
+            ram_max_mb=host.effective_ram_max_mb,
+            cores_max=host.effective_cores_max,
+            check_paths=True,
+        )
+        check(
+            OK
+            if dos_index >= 0
+            and dos_config.template == "dos"
+            and dos_config.boot_order == "floppy"
+            and dos_config.floppy_path == str(good_floppy)
+            and dos_wizard.connection_page.machine.currentData() == "pc"
+            and not dos_errors
+            else FAIL,
+            "Plantilla DOS con disquete en asistente",
+            "sin errores" if not dos_errors else "; ".join(dos_errors),
         )
         tpl_page.name_edit.setText("Windows 95 de prueba")
         tpl_config = tpl_wizard._build_config()

@@ -31,7 +31,7 @@ Los principios no negociables de vibecBox son:
 - **Multi-arquitectura**: invitados x86_64 (KVM/TCG), aarch64 y riscv64 (TCG).
 - **Configuración con pestañas**: las VMs creadas se editan como en VirtualBox (General, Sistema, Almacenamiento, Audio, Red y Pantalla).
 - **Audio y red configurables**: AC97, HDA, ES1370 y Sound Blaster 16; NAT con reenvío SSH, adaptador puente en la red del host y tarjetas virtio-net, e1000, rtl8139 o ne2k_pci.
-- **SO clásicos y distros retro**: disco y CD IDE, buses SCSI y NVMe, CPU 486/Pentium con TCG, sin ACPI ni tablet USB, y **plantillas** para Windows 3.x/9x y Linux de los 2000 (Mandriva, Red Hat 9, Debian 4, openSUSE 10.2, Knoppix 5).
+- **SO clásicos y distros retro**: disco y CD IDE, buses SCSI y NVMe, disquetera de 1,44 MB (`.img`), CPU 486/Pentium con TCG, sin ACPI ni tablet USB, y **plantillas** para MS-DOS, Windows 3.x/9x y Linux de los 2000 (Mandriva, Red Hat 9, Debian 4, openSUSE 10.2, Knoppix 5).
 - **Discos desde particiones reales**: crea una imagen qcow2 desde una partición o un disco del host, sin `sudo`.
 - **Sin libvirt**: totalmente autónomo, sin daemones de sistema.
 - **Sin VNC/SPICE**: la ventana es nativa de QEMU/GTK-SDL, sin framebuffer embebido.
@@ -131,7 +131,7 @@ El asistente se usa solo para crear la VM. Para cambiar una VM ya creada,
 
 | Pestaña | Ajustes |
 |---|---|
-| General | Nombre, ISO y notas |
+| General | Nombre, ISO, disquete y notas |
 | Sistema | RAM, vCPU, arquitectura, tipo de máquina (`auto`, `q35`, `pc`, `virt`) y arranque |
 | Almacenamiento | Fichero de disco, tamaño y bus (`virtio`, `ide`, `scsi`, `nvme`) |
 | Audio | Tarjeta de sonido y salida del host |
@@ -176,6 +176,16 @@ la ISO se conecta con `virtio-scsi`.
 - Tarjeta de red: `virtio-net` (recomendada), `e1000`, `rtl8139` o
   `ne2k_pci` (las dos últimas para sistemas operativos antiguos).
 
+### Disquetera
+
+Puedes conectar una imagen de disquete `.img` de 1,44 MB (1 474 560 bytes) en
+el asistente o en **Configuración → General → Imagen de disquete**. QEMU la
+conecta como unidad A (`if=floppy`) y solo está disponible en `x86_64` (pc y
+q35). En **Arranque** elige **Disquete** para iniciar desde la imagen; si no
+hay disquete conectado, QEMU pasa al disco duro. Es útil para instalar DOS,
+Windows 3.x o cargar controladores de disco. La imagen se valida al elegirla:
+extensión `.img` y tamaño exacto de 1,44 MB.
+
 ### Sistemas operativos clásicos (Windows 3.x / 9x)
 
 En la pestaña **Sistema** elige `machine = pc` (i440FX), una CPU clásica
@@ -194,6 +204,7 @@ El asistente **Nueva máquina virtual** incluye un selector de plantilla con:
 
 | Plantilla | RAM inicial | Límite RAM | Disco inicial | Límite disco | Vídeo |
 |---|---|---|---|---|---|
+| MS-DOS 6.22 | 32 MB | 256 MB | 1 GB | 2 GB | `cirrus` |
 | Windows 3.x (3.1 / 3.11) | 32 MB | 256 MB | 1 GB | 2 GB | `cirrus` |
 | Windows 95 | 128 MB | 512 MB | 2 GB | 2 GB | `cirrus` |
 | Windows 98 | 256 MB | 512 MB | 4 GB | 8 GB | `cirrus` |
@@ -205,7 +216,10 @@ El asistente **Nueva máquina virtual** incluye un selector de plantilla con:
 
 Las plantillas Windows usan `cirrus` y las de Linux usan `vmware`. Si un
 invitado no muestra la interfaz gráfica, cambia el vídeo en **Pantalla** a
-`std` o al otro modelo clásico.
+`std` o al otro modelo clásico. Las plantillas de MS-DOS y Windows 3.x
+arrancan primero del disquete y, si no hay, del disco duro (`boot_order =
+floppy`); su campo `floppy_path` está vacío y se rellena en el asistente o en
+la configuración con una imagen `.img` de 1,44 MB.
 
 Las plantillas son ficheros `.ini` con comentarios. Para crear la tuya, copia
 uno de `templates/` (por ejemplo `templates/windows-98.ini`), cámbialo y

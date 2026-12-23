@@ -4,6 +4,7 @@ Las plantillas rellenan los valores de una máquina virtual nueva desde el
 asistente «Nueva máquina virtual». Vienen plantillas para sistemas clásicos y
 Linux de los años 2000:
 
+- `dos.ini` — MS-DOS 6.22
 - `windows-3x.ini` — Windows 3.1 / 3.11
 - `windows-95.ini` — Windows 95
 - `windows-98.ini` — Windows 98
@@ -15,8 +16,11 @@ Linux de los años 2000:
 
 Los Linux de los años 2000 usan `machine = pc` y `disk_bus = ide` (sus
 kernels no siempre conocen AHCI ni VirtIO), vídeo `vmware`, sonido `ac97` y
-red `e1000`. Los Windows 3.x/95/98 usan vídeo `cirrus`. Si un invitado no
-muestra la interfaz gráfica, cambia `video` a `std` o al otro modelo clásico.
+red `e1000`. Los sistemas DOS/Windows 3.x/95/98 usan vídeo `cirrus`.
+Las plantillas `dos.ini` y `windows-3x.ini` incluyen `floppy_path` vacío y
+`boot_order = floppy`: si conectas una imagen `.img` de 1,44 MB arrancan de
+ella y, si no hay disquete, pasan al disco duro. Si un invitado no muestra la
+interfaz gráfica, cambia `video` a `std` o al otro modelo clásico.
 Los Linux usan la CPU automática con KVM; si el invitado no arranca, prueba
 `cpu = pentium3` (usa TCG, más lento pero compatible).
 
@@ -66,7 +70,8 @@ lee solo esa carpeta (separada por `:` si hay varias).
 | `nic` | `virtio-net`, `e1000`, `rtl8139` o `ne2k_pci`. |
 | `network` | `user` (NAT), `bridge` (misma red que el host) o `none`. |
 | `video` | `virtio-vga`, `virtio-gpu`, `std` (VGA estándar), `cirrus` (Cirrus VGA) o `vmware` (VMware SVGA). Cirrus y VMware solo valen en `x86_64`. |
-| `boot_order` | `disk`, `cdrom` o `network`. |
+| `boot_order` | `disk`, `cdrom`, `network` o `floppy` (disquete y, si no hay, disco). |
+| `floppy_path` | Ruta opcional a una imagen `.img` de 1,44 MB (1 474 560 bytes); vacío = sin disquetera. Solo `x86_64`. |
 | `notes` | Notas libres para la máquina. |
 
 Si una plantilla tiene un error, vibecBox la ignora y escribe el motivo en el

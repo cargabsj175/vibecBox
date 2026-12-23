@@ -32,7 +32,14 @@ QCOW2_MAGIC: Final[bytes] = b"QFI\xfb"
 BLOCK_SECTOR_BYTES: Final[int] = 512
 # Dispositivos que no son discos ni particiones reales para importar.
 SKIPPED_BLOCK_PREFIXES: Final[tuple[str, ...]] = ("loop", "ram", "zram", "sr", "nbd")
-BOOT_CODES: Final[dict[str, str]] = {"disk": "c", "cdrom": "d", "network": "n"}
+BOOT_CODES: Final[dict[str, str]] = {
+    "disk": "c",
+    "cdrom": "d",
+    "network": "n",
+    # a = disquete, c = disco: arranca del .img si está conectado y, si no,
+    # pasa al disco duro.
+    "floppy": "ac",
+}
 
 # Máquina QEMU por arquitectura de invitado.
 MACHINE_BY_ARCH: Final[dict[str, str]] = {
@@ -289,6 +296,10 @@ def plan_launch(
         raise QemuConfigError(
             "El bus de disco IDE solo está disponible en x86_64."
         )
+    if vm.floppy_path and arch != "x86_64":
+        raise QemuConfigError(
+            "La disquetera solo está disponible en x86_64."
+        )
     if vm.cpu not in models.CPU_MODELS:
         raise QemuConfigError(f"CPU no soportada: {vm.cpu!r}")
     if vm.cpu != "auto" and arch != "x86_64":
@@ -420,6 +431,16 @@ def plan_launch(
                 "-device",
                 "scsi-cd,drive=cd0,bus=scsi0.0",
             ]
+
+    # Disquete de 1,44 MB: controlador ISA estándar de PC (pc y q35).
+    if vm.floppy_path:
+        floppy = Path(vm.floppy_path).expanduser()
+        if check_disk and not floppy.is_file():
+            warnings.append(f"La imagen de disquete {floppy} no existe.")
+        args += [
+            "-drive",
+            f"file={_escape(floppy)},if=floppy,index=0,format=raw",
+        ]
 
     if vm.rtc_localtime:
         args += ["-rtc", "base=localtime"]

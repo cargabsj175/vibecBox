@@ -33,6 +33,7 @@ install_data(
 install_data(
   files(
     'templates/windows-3x.ini',
+    'templates/dos.ini',
     'templates/windows-95.ini',
     'templates/windows-98.ini',
     'templates/README.md',

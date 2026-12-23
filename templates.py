@@ -41,6 +41,8 @@ _KEY_ALIASES: Final[dict[str, str]] = {"disco_gb": "disk_gb"}
 _BOOL_KEYS: Final[frozenset[str]] = frozenset(
     {"acpi", "usb_tablet", "rtc_localtime"}
 )
+# Rutas opcionales: un valor vacío equivale a no configurado.
+_OPTIONAL_PATH_KEYS: Final[frozenset[str]] = frozenset({"floppy_path"})
 _STR_KEYS: Final[frozenset[str]] = frozenset(
     {
         "arch",
@@ -236,6 +238,9 @@ def parse_template(path: str | Path) -> Template:
                 )
             elif normalized in _BOOL_KEYS:
                 config[normalized] = _parse_bool(raw, template_path, key)
+            elif normalized in _OPTIONAL_PATH_KEYS:
+                value = raw.strip()
+                config[normalized] = value or None
             elif normalized in _STR_KEYS:
                 config[normalized] = raw.strip()
             else:

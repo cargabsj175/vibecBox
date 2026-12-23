@@ -68,6 +68,9 @@ def main(argv: list[str] | None = None) -> int:
         iso = root / "instalacion.iso"
         iso.write_bytes(b"\x00" * 2048)
 
+        floppy = root / "disquete.img"
+        floppy.write_bytes(b"\x00" * models.FLOPPY_SIZE_BYTES)
+
         disk = root / "discos" / "prueba.qcow2"
         disk.parent.mkdir(parents=True)
         disk.write_bytes(b"")  # existe pero vacío: create_disk lo recreará
@@ -165,7 +168,11 @@ def main(argv: list[str] | None = None) -> int:
                 vm(boot_order=order), qemu_path=qemu_path, kvm_available=True
             )
             boot_ok &= has_pair(built.args, "-boot", f"order={code},menu=on")
-        check(OK if boot_ok else FAIL, "Órdenes de arranque", "disk=c · cdrom=d · network=n")
+        check(
+            OK if boot_ok else FAIL,
+            "Órdenes de arranque",
+            "disk=c · cdrom=d · network=n · floppy=ac",
+        )
 
         iso_plan = qemu.plan_launch(vm(), qemu_path=qemu_path, kvm_available=True)
         check(
@@ -205,6 +212,95 @@ def main(argv: list[str] | None = None) -> int:
             OK if not has_prefix(no_iso.args, "-device", "scsi-cd") else FAIL,
             "Sin ISO",
             "no añade CD",
+        )
+
+        floppy_plan = qemu.plan_launch(
+            vm(floppy_path=str(floppy), boot_order="floppy"),
+            qemu_path=qemu_path,
+            kvm_available=True,
+        )
+        check(
+            OK
+            if has_pair(
+                floppy_plan.args,
+                "-drive",
+                f"file={floppy},if=floppy,index=0,format=raw",
+            )
+            and has_pair(floppy_plan.args, "-boot", "order=ac,menu=on")
+            else FAIL,
+            "Disquete 1,44 MB",
+            "if=floppy · boot order=ac",
+        )
+        missing_floppy = qemu.plan_launch(
+            vm(floppy_path=str(root / "no-existe.img")),
+            qemu_path=qemu_path,
+            kvm_available=True,
+        )
+        check(
+            OK
+            if any("disquete" in warning for warning in missing_floppy.warnings)
+            else FAIL,
+            "Aviso disquete ausente",
+            missing_floppy.warnings[0] if missing_floppy.warnings else "sin aviso",
+        )
+        no_floppy = qemu.plan_launch(
+            vm(floppy_path=None), qemu_path=qemu_path, kvm_available=True
+        )
+        check(
+            OK
+            if not has_prefix(no_floppy.args, "-drive", "file=")
+            or not any("if=floppy" in arg for arg in no_floppy.args)
+            else FAIL,
+            "Sin disquete",
+            "no añade if=floppy",
+        )
+        bad_floppy = root / "mala.txt"
+        bad_floppy.write_bytes(b"\x00" * 10)
+        bad_floppy_errors = models.VMConfig(
+            name="Disquete malo", floppy_path=str(bad_floppy)
+        ).validate(ram_max_mb=4096, cores_max=8, check_paths=True)
+        good_floppy_errors = models.VMConfig(
+            name="Disquete bueno", floppy_path=str(floppy)
+        ).validate(ram_max_mb=4096, cores_max=8, check_paths=True)
+        check(
+            OK
+            if any("extensión" in error for error in bad_floppy_errors)
+            and any("1,44" in error for error in bad_floppy_errors)
+            and not good_floppy_errors
+            and not models.floppy_path_errors(None)
+            and models.floppy_path_errors("/no/existe.img")
+            else FAIL,
+            "Validación de disquete",
+            "extensión .img y tamaño 1,44 MB",
+        )
+        floppy_arch_errors = models.VMConfig(
+            name="Disquete aarch64", arch="aarch64", video="virtio-gpu",
+            floppy_path=str(floppy),
+        ).validate(ram_max_mb=4096, cores_max=8)
+        floppy_arch_rejected = False
+        for arch, binary in (
+            ("aarch64", "/usr/bin/qemu-system-aarch64"),
+            ("riscv64", "/usr/bin/qemu-system-riscv64"),
+        ):
+            try:
+                qemu.plan_launch(
+                    vm(arch=arch, video="virtio-gpu", floppy_path=str(floppy)),
+                    qemu_path=binary,
+                    kvm_available=True,
+                    data_dir=data_dir,
+                )
+            except qemu.QemuConfigError:
+                continue
+            floppy_arch_rejected = True
+        check(
+            OK
+            if any("x86_64" in error for error in floppy_arch_errors)
+            and not floppy_arch_rejected
+            else FAIL,
+            "Disquete solo x86_64",
+            "rechazado en aarch64/riscv64"
+            if not floppy_arch_rejected
+            else "disquete aceptado fuera de x86_64",
         )
 
         none_net = qemu.plan_launch(
@@ -662,7 +758,7 @@ def main(argv: list[str] | None = None) -> int:
             {"ram_mb": 0},
             {"vcpus": 0},
             {"disk_gb": 0},
-            {"boot_order": "floppy"},
+            {"boot_order": "usb"},
         ):
             try:
                 qemu.plan_launch(vm(**kwargs), qemu_path=qemu_path)
@@ -843,7 +939,9 @@ def main(argv: list[str] | None = None) -> int:
         builtin_ids = [template.id for template in builtin]
         check(
             OK
-            if {"windows-3x", "windows-95", "windows-98"}.issubset(set(builtin_ids))
+            if {"dos", "windows-3x", "windows-95", "windows-98"}.issubset(
+                set(builtin_ids)
+            )
             else FAIL,
             "Plantillas integradas",
             ", ".join(builtin_ids) or "ninguna",
@@ -872,6 +970,28 @@ def main(argv: list[str] | None = None) -> int:
             else FAIL,
             "Plantillas retro Linux",
             ", ".join(sorted(retro_ids & set(builtin_ids))) or "ninguna",
+        )
+        dos = templates_mod.get_template("dos")
+        dos_config = dos.build_config("Mi DOS") if dos else None
+        win3x = templates_mod.get_template("windows-3x")
+        win3x_config = win3x.build_config("Mi Windows 3.x") if win3x else None
+        check(
+            OK
+            if dos_config is not None
+            and win3x_config is not None
+            and dos_config.machine == "pc"
+            and dos_config.cpu == "486"
+            and dos_config.disk_bus == "ide"
+            and dos_config.video == "cirrus"
+            and dos_config.boot_order == "floppy"
+            and dos_config.floppy_path is None
+            and win3x_config.boot_order == "floppy"
+            and win3x_config.floppy_path is None
+            and not dos_config.validate(ram_max_mb=4096, cores_max=8)
+            and not win3x_config.validate(ram_max_mb=4096, cores_max=8)
+            else FAIL,
+            "Plantillas DOS y Windows 3.x",
+            "DOS + Windows 3.x con arranque de disquete",
         )
         win95 = templates_mod.get_template("windows-95")
         win95_config = win95.build_config("Mi Windows 95") if win95 else None
@@ -967,7 +1087,8 @@ def main(argv: list[str] | None = None) -> int:
             "rtc_localtime = si\n"
             "sound = sb16\n"
             "nic = ne2k_pci\n"
-            "video = std\n",
+            "video = std\n"
+            f"floppy_path = {floppy}\n",
             encoding="utf-8",
         )
         custom = templates_mod.load_templates(custom_dir)
@@ -980,6 +1101,7 @@ def main(argv: list[str] | None = None) -> int:
             and custom_config.cpu == "486"
             and not custom_config.acpi
             and custom_config.rtc_localtime
+            and custom_config.floppy_path == str(floppy)
             else FAIL,
             "Plantilla propia",
             custom[0].id if custom else "no cargada",

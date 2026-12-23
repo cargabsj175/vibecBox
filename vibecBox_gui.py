@@ -312,6 +312,20 @@ class NamePage(QWizardPage):
         iso_row.addWidget(browse)
         iso_row.addWidget(clear)
 
+        self.floppy_edit = QLineEdit()
+        self.floppy_edit.setPlaceholderText(
+            self.tr("Sin disquete (imagen .img de 1,44 MB opcional)")
+        )
+        self.floppy_edit.textChanged.connect(self._refresh)
+        floppy_browse = QPushButton(self.tr("Examinar…"))
+        floppy_browse.clicked.connect(self._pick_floppy)
+        floppy_clear = QPushButton(self.tr("Quitar"))
+        floppy_clear.clicked.connect(self.floppy_edit.clear)
+        floppy_row = QHBoxLayout()
+        floppy_row.addWidget(self.floppy_edit, 1)
+        floppy_row.addWidget(floppy_browse)
+        floppy_row.addWidget(floppy_clear)
+
         self.hint = QLabel()
         self.hint.setWordWrap(True)
         self.hint.setObjectName("EmptyLabel")
@@ -321,6 +335,7 @@ class NamePage(QWizardPage):
         layout.addRow(self.tr("Plantilla:"), self.template_combo)
         layout.addRow(self.template_note)
         layout.addRow(self.tr("Imagen ISO:"), iso_row)
+        layout.addRow(self.tr("Imagen de disquete:"), floppy_row)
         layout.addRow(self.hint)
         self._refresh()
 
@@ -351,6 +366,16 @@ class NamePage(QWizardPage):
         if path:
             self.iso_edit.setText(path)
 
+    def _pick_floppy(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            self.tr("Seleccionar imagen de disquete"),
+            str(Path.home()),
+            self.tr("Imágenes de disquete (*.img);;Todos los ficheros (*)"),
+        )
+        if path:
+            self.floppy_edit.setText(path)
+
     def initializePage(self) -> None:
         if not self.name_edit.text():
             self.name_edit.setText(
@@ -371,6 +396,11 @@ class NamePage(QWizardPage):
                 self.iso_edit.text().strip() or None, check_paths=True
             )
         )
+        errors.extend(
+            models.floppy_path_errors(
+                self.floppy_edit.text().strip() or None, check_paths=True
+            )
+        )
         return errors
 
     def _refresh(self) -> None:
@@ -380,7 +410,8 @@ class NamePage(QWizardPage):
             "\n".join(errors)
             if errors
             else self.tr(
-                "La ISO es opcional: también puedes arrancar desde el disco."
+                "La ISO es opcional: también puedes arrancar desde el disco "
+                "o desde un disquete de 1,44 MB."
             )
         )
         self.completeChanged.emit()
@@ -584,6 +615,7 @@ class ConnectionPage(QWizardPage):
         self.boot.addItem(self.tr("Disco duro"), "disk")
         self.boot.addItem(self.tr("CD/ISO"), "cdrom")
         self.boot.addItem(self.tr("Red (PXE)"), "network")
+        self.boot.addItem(self.tr("Disquete"), "floppy")
 
         self.machine = QComboBox()
 
@@ -769,6 +801,8 @@ class VMWizard(QWizard):
         if template is None:
             return
         config = template.build_config(name=self.current_name())
+        if config.floppy_path:
+            self.name_page.floppy_edit.setText(config.floppy_path)
         resources = self.resources_page
         storage = self.storage_page
         conn = self.connection_page
@@ -810,6 +844,7 @@ class VMWizard(QWizard):
         self._set_limits(template)
         self.name_page.name_edit.setText(vm.name)
         self.name_page.iso_edit.setText(vm.iso_path or "")
+        self.name_page.floppy_edit.setText(vm.floppy_path or "")
         self.name_page.template_combo.blockSignals(True)
         self._select(
             self.name_page.template_combo, vm.template or ""
@@ -862,6 +897,7 @@ class VMWizard(QWizard):
     def _build_config(self) -> models.VMConfig:
         base = self.existing.copy_with() if self.existing else models.VMConfig(name="vm")
         iso = self.name_page.iso_edit.text().strip() or None
+        floppy = self.name_page.floppy_edit.text().strip() or None
         name = self.current_name()
 
         disk_path = base.disk_path
@@ -876,6 +912,7 @@ class VMWizard(QWizard):
             disk_gb=self.storage_page.disk_spin.value(),
             disk_path=disk_path,
             iso_path=iso,
+            floppy_path=floppy,
             arch=str(self.connection_page.arch.currentData()),
             machine=str(self.connection_page.machine.currentData()),
             network=str(self.connection_page.network.currentData()),
@@ -1018,6 +1055,19 @@ class VMSettingsDialog(QDialog):
         iso_row.addWidget(browse)
         iso_row.addWidget(clear)
 
+        self.floppy_edit = QLineEdit()
+        self.floppy_edit.setPlaceholderText(
+            self.tr("Sin disquete (imagen .img de 1,44 MB opcional)")
+        )
+        floppy_browse = QPushButton(self.tr("Examinar…"))
+        floppy_browse.clicked.connect(self._pick_floppy)
+        floppy_clear = QPushButton(self.tr("Quitar"))
+        floppy_clear.clicked.connect(self.floppy_edit.clear)
+        floppy_row = QHBoxLayout()
+        floppy_row.addWidget(self.floppy_edit, 1)
+        floppy_row.addWidget(floppy_browse)
+        floppy_row.addWidget(floppy_clear)
+
         self.notes_edit = QPlainTextEdit()
         self.notes_edit.setFixedHeight(80)
         self.notes_edit.setPlaceholderText(self.tr("Notas opcionales"))
@@ -1030,6 +1080,7 @@ class VMSettingsDialog(QDialog):
         layout.addRow(self.tr("Nombre:"), self.name_edit)
         layout.addRow(self.tr("Plantilla:"), self.template_label)
         layout.addRow(self.tr("Imagen ISO:"), iso_row)
+        layout.addRow(self.tr("Imagen de disquete:"), floppy_row)
         layout.addRow(self.tr("Notas:"), self.notes_edit)
         return tab
 
@@ -1081,6 +1132,7 @@ class VMSettingsDialog(QDialog):
         self.boot_combo.addItem(self.tr("Disco duro"), "disk")
         self.boot_combo.addItem(self.tr("CD/ISO"), "cdrom")
         self.boot_combo.addItem(self.tr("Red (PXE)"), "network")
+        self.boot_combo.addItem(self.tr("Disquete"), "floppy")
 
         self.acpi_cb = QCheckBox(self.tr("ACPI"))
         self.usb_tablet_cb = QCheckBox(
@@ -1261,6 +1313,7 @@ class VMSettingsDialog(QDialog):
     def _load(self, vm: models.VMConfig) -> None:
         self.name_edit.setText(vm.name)
         self.iso_edit.setText(vm.iso_path or "")
+        self.floppy_edit.setText(vm.floppy_path or "")
         self.notes_edit.setPlainText(vm.notes)
         self.ram_spin.setValue(
             max(models.MIN_RAM_MB, min(vm.ram_mb, self.ram_spin.maximum()))
@@ -1405,6 +1458,16 @@ class VMSettingsDialog(QDialog):
         if path:
             self.iso_edit.setText(path)
 
+    def _pick_floppy(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            self.tr("Seleccionar imagen de disquete"),
+            str(Path.home()),
+            self.tr("Imágenes de disquete (*.img);;Todos los ficheros (*)"),
+        )
+        if path:
+            self.floppy_edit.setText(path)
+
     def _pick_disk(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
             self,
@@ -1421,6 +1484,7 @@ class VMSettingsDialog(QDialog):
         return self.existing.copy_with(
             name=self.name_edit.text().strip() or "vm",
             iso_path=self.iso_edit.text().strip() or None,
+            floppy_path=self.floppy_edit.text().strip() or None,
             notes=self.notes_edit.toPlainText(),
             ram_mb=self.ram_spin.value(),
             vcpus=self.cpu_spin.value(),
@@ -2230,6 +2294,7 @@ class MainWindow(QMainWindow):
             ("disk", "Disco"),
             ("disk_path", "Fichero de disco"),
             ("iso", "ISO de instalación"),
+            ("floppy", "Disquete"),
             ("network", "Red"),
             ("nic", "Tarjeta de red"),
             ("sound", "Sonido"),
@@ -2497,6 +2562,7 @@ class MainWindow(QMainWindow):
             "disk": self.tr("Disco duro"),
             "cdrom": self.tr("CD/ISO"),
             "network": self.tr("Red (PXE)"),
+            "floppy": self.tr("Disquete"),
         }.get(vm.boot_order, vm.boot_order)
 
         values = {
@@ -2512,6 +2578,7 @@ class MainWindow(QMainWindow):
             "disk": self.tr("{disk} GB (qcow2)").format(disk=vm.disk_gb),
             "disk_path": str(vm.resolved_disk_path()),
             "iso": vm.iso_path or "—",
+            "floppy": vm.floppy_path or "—",
             "network": network,
             "nic": vm.nic,
             "sound": sound,
