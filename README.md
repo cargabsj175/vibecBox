@@ -31,6 +31,7 @@ Los principios no negociables de vibecBox son:
 - **Multi-arquitectura**: invitados x86_64 (KVM/TCG), aarch64 y riscv64 (TCG).
 - **Configuración con pestañas**: las VMs creadas se editan como en VirtualBox (General, Sistema, Almacenamiento, Audio, Red y Pantalla).
 - **Audio y red configurables**: AC97, HDA, ES1370 y Sound Blaster 16; NAT con reenvío SSH, adaptador puente en la red del host y tarjetas virtio-net, e1000, rtl8139 o ne2k_pci.
+- **SO clásicos**: disco y CD IDE, CPU 486/Pentium con TCG, sin ACPI ni tablet USB, y **plantillas** para Windows 3.x, 95 y 98 fáciles de copiar y editar.
 - **Discos desde particiones reales**: crea una imagen qcow2 desde una partición o un disco del host, sin `sudo`.
 - **Sin libvirt**: totalmente autónomo, sin daemones de sistema.
 - **Sin VNC/SPICE**: la ventana es nativa de QEMU/GTK-SDL, sin framebuffer embebido.
@@ -165,11 +166,31 @@ puede fijar por VM o con `VIBECBOX_AUDIO_DRIVER` (`none`, `pipewire`, `alsa`,
 
 ### Sistemas operativos clásicos (Windows 3.x / 9x)
 
-El backend ya admite máquina `pc` (i440FX), Sound Blaster 16, vídeo VGA
-estándar y tarjetas de red `rtl8139`/`ne2k_pci`. Para arrancar Windows 3.x/9x
-todavía falta añadir: disco y CD en bus **IDE** (`piix3-ide`) en vez de
-VirtIO, CPU clásica (`pentium`/`qemu32`, normalmente TCG), desactivar ACPI y
-el tablet USB, y opcionalmente disquetera. Sin eso, el invitado no ve el disco.
+En la pestaña **Sistema** elige `machine = pc` (i440FX), una CPU clásica
+(`486`, `pentium`, `pentium2`, `pentium3` o `qemu32`), desmarca **ACPI** y
+**Tablet USB** y marca **Reloj en hora local**. Una CPU clásica usa siempre
+TCG (emulación por software) aunque el host tenga KVM. En **Almacenamiento**
+elige el bus **IDE**: el disco y el CD se añaden como `ide-hd`/`ide-cd`.
+Después puedes usar **Sound Blaster 16** (`sb16`), vídeo **VGA estándar** y
+red `rtl8139` o `ne2k_pci`.
+
+### Plantillas
+
+El asistente **Nueva máquina virtual** incluye un selector de plantilla con:
+
+| Plantilla | RAM inicial | Límite RAM | Disco inicial | Límite disco |
+|---|---|---|---|---|
+| Windows 3.x (3.1 / 3.11) | 32 MB | 256 MB | 1 GB | 2 GB |
+| Windows 95 | 128 MB | 512 MB | 2 GB | 2 GB |
+| Windows 98 | 256 MB | 512 MB | 4 GB | 8 GB |
+
+Las plantillas son ficheros `.ini` con comentarios. Para crear la tuya, copia
+uno de `templates/` (por ejemplo `templates/windows-98.ini`), cámbialo y
+guárdalo en `~/.local/share/vibecBox/templates/`; aparecerá en el asistente.
+Puedes usar otra carpeta con `VIBECBOX_TEMPLATES=/ruta`. Cada plantilla tiene
+`[plantilla]` (id, nombre y descripción), `[limites]` (RAM, disco y vCPU) y
+`[maquina]` (los valores de la VM). La guía completa está en
+`templates/README.md`.
 
 ## Crear un disco desde una partición
 
