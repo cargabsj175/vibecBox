@@ -56,6 +56,10 @@ fi
 # 4. Ejecutar suite completa de tests
 ###############################################################################
 
+# Se desactiva errexit mientras se ejecutan los tests: un fallo en uno no
+# debe impedir que se ejecuten los demás ni impedir el resumen final.
+set +e
+
 echo ""
 echo "=== Ejecutando test_core.py ==="
 python3 test_core.py
@@ -75,6 +79,8 @@ echo ""
 echo "=== Ejecutando test_runner.py (modo offscreen) ==="
 QT_QPA_PLATFORM=offscreen .venv/bin/python test_runner.py
 TEST_RUNNER_EXIT=$?
+
+set -e
 
 ###############################################################################
 # 5. Resumen final
