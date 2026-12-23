@@ -277,6 +277,111 @@ def main(argv: list[str] | None = None) -> int:
         )
 
         # ---------------------------------------------------------------- #
+        # 4.1 Multi-arquitectura (aarch64 y riscv64)
+        # ---------------------------------------------------------------- #
+        aarch64_fw = data_dir / qemu.AARCH64_FIRMWARE_NAME
+        aarch64_fw.write_bytes(b"\x00" * 16)
+        aarch64_plan = qemu.plan_launch(
+            vm(arch="aarch64", video="virtio-gpu"),
+            qemu_path="/usr/bin/qemu-system-aarch64",
+            kvm_available=True,
+            data_dir=data_dir,
+        )
+        aa = aarch64_plan.args
+        aarch64_checks = {
+            "machine virt": has_pair(aa, "-machine", "virt"),
+            "accel tcg": has_pair(aa, "-accel", "tcg"),
+            "cpu max": has_pair(aa, "-cpu", "max"),
+            "firmware": has_pair(aa, "-bios", str(aarch64_fw)),
+            "disco virtio": has_pair(aa, "-device", "virtio-blk-pci,drive=disk0"),
+            "vídeo virtio-gpu-pci": has_pair(aa, "-device", "virtio-gpu-pci"),
+        }
+        failed = [name for name, ok in aarch64_checks.items() if not ok]
+        check(
+            OK if not failed else FAIL,
+            "Plan aarch64 (TCG)",
+            "6/6 argumentos" if not failed else f"faltan: {', '.join(failed)}",
+        )
+        check(
+            OK
+            if aarch64_plan.accel == "tcg"
+            and any("aarch64" in w and "KVM" in w for w in aarch64_plan.warnings)
+            else FAIL,
+            "Aviso aarch64 sin KVM",
+            aarch64_plan.warnings[0] if aarch64_plan.warnings else "sin aviso",
+        )
+        riscv_plan = qemu.plan_launch(
+            vm(arch="riscv64", video="virtio-vga"),
+            qemu_path="/usr/bin/qemu-system-riscv64",
+            kvm_available=True,
+        )
+        ra = riscv_plan.args
+        check(
+            OK
+            if has_pair(ra, "-machine", "virt")
+            and has_pair(ra, "-accel", "tcg")
+            and has_pair(ra, "-cpu", "max")
+            and has_pair(ra, "-device", "virtio-vga")
+            else FAIL,
+            "Plan riscv64 (TCG)",
+            "machine virt · virtio-vga · OpenSBI automático",
+        )
+        try:
+            qemu.plan_launch(
+                vm(arch="aarch64", video="virtio-vga"),
+                qemu_path="/usr/bin/qemu-system-aarch64",
+                kvm_available=True,
+                data_dir=data_dir,
+            )
+        except qemu.QemuConfigError as exc:
+            check(OK, "Vídeo inválido en aarch64", str(exc))
+        else:
+            check(FAIL, "Vídeo inválido en aarch64", "virtio-vga aceptado")
+        try:
+            qemu.plan_launch(
+                vm(arch="mips64", video="virtio-vga"),
+                qemu_path=qemu_path,
+                kvm_available=True,
+            )
+        except qemu.QemuConfigError as exc:
+            check(OK, "Arquitectura no soportada", str(exc))
+        else:
+            check(FAIL, "Arquitectura no soportada", "mips64 aceptado")
+
+        custom_fw = root / "mi-uefi.fd"
+        custom_fw.write_bytes(b"\x00" * 16)
+        os.environ["VIBECBOX_AARCH64_FIRMWARE"] = str(custom_fw)
+        try:
+            env_plan = qemu.plan_launch(
+                vm(arch="aarch64", video="virtio-gpu"),
+                qemu_path="/usr/bin/qemu-system-aarch64",
+                kvm_available=True,
+                data_dir=data_dir,
+            )
+        finally:
+            os.environ.pop("VIBECBOX_AARCH64_FIRMWARE", None)
+        check(
+            OK if has_pair(env_plan.args, "-bios", str(custom_fw)) else FAIL,
+            "Firmware por entorno",
+            custom_fw.name,
+        )
+
+        os.environ["VIBECBOX_AARCH64_FIRMWARE"] = str(root / "no-existe.fd")
+        try:
+            qemu.plan_launch(
+                vm(arch="aarch64", video="virtio-gpu"),
+                qemu_path="/usr/bin/qemu-system-aarch64",
+                kvm_available=True,
+                data_dir=data_dir,
+            )
+        except qemu.QemuConfigError as exc:
+            check(OK, "Firmware inexistente rechazado", str(exc)[:60])
+        else:
+            check(FAIL, "Firmware inexistente rechazado", "no lanzó QemuConfigError")
+        finally:
+            os.environ.pop("VIBECBOX_AARCH64_FIRMWARE", None)
+
+        # ---------------------------------------------------------------- #
         # 5. Configuraciones inválidas
         # ---------------------------------------------------------------- #
         invalid_ok = 0

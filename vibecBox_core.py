@@ -34,6 +34,21 @@ QEMU_SYSTEM: Final[str] = "qemu-system-x86_64"
 QEMU_IMG: Final[str] = "qemu-img"
 MANAGED_BINARIES: Final[tuple[str, ...]] = (QEMU_SYSTEM, QEMU_IMG)
 
+# Binario de QEMU que emula cada arquitectura de invitado.
+QEMU_BY_ARCH: Final[dict[str, str]] = {
+    "x86_64": QEMU_SYSTEM,
+    "aarch64": "qemu-system-aarch64",
+    "riscv64": "qemu-system-riscv64",
+}
+
+_HOST_ARCH_NAMES: Final[dict[str, str]] = {
+    "x86_64": "x86_64",
+    "amd64": "x86_64",
+    "aarch64": "aarch64",
+    "arm64": "aarch64",
+    "riscv64": "riscv64",
+}
+
 KVM_DEVICE: Final[Path] = Path("/dev/kvm")
 MEMINFO_FILE: Final[Path] = Path("/proc/meminfo")
 
@@ -123,6 +138,19 @@ def bin_dir() -> Path:
     if override:
         return Path(override).expanduser()
     return data_home() / "bin"
+
+
+def host_arch() -> str | None:
+    """Arquitectura del host normalizada, o ``None`` si no es una soportada."""
+    return _HOST_ARCH_NAMES.get(platform.machine().lower())
+
+
+def qemu_binary_for(arch: str) -> str:
+    """Nombre del binario de QEMU que emula ``arch``."""
+    try:
+        return QEMU_BY_ARCH[arch]
+    except KeyError as exc:
+        raise ValueError(f"Arquitectura no soportada: {arch!r}") from exc
 
 
 def is_executable_file(path: Path | str) -> bool:
@@ -565,17 +593,26 @@ def environment_snapshot(*, probe_binaries: bool = True) -> dict[str, object]:
     qemu = binaries[QEMU_SYSTEM]
     display = display_backends(qemu.path) if qemu.path is not None else None
 
+    arch_binaries = {
+        arch: binaries[QEMU_SYSTEM]
+        if arch == "x86_64"
+        else describe_binary(name, probe=probe_binaries)
+        for arch, name in QEMU_BY_ARCH.items()
+    }
+
     managed = bin_dir()
     return {
         "app": APP_NAME,
         "python": platform.python_version(),
         "platform": platform.platform(),
+        "host_arch": host_arch(),
         "bin_dir": str(managed),
         "bin_dir_exists": managed.is_dir(),
         "kvm": kvm,
         "ram_max_mb": ram_mb,
         "cores_max": get_cores_max(),
         "binaries": binaries,
+        "arch_binaries": arch_binaries,
         "qemu_display": display,
     }
 
@@ -584,6 +621,7 @@ __all__ = [
     "APP_NAME",
     "MANAGED_BINARIES",
     "PREBUILT_SOURCE_VERSION",
+    "QEMU_BY_ARCH",
     "QEMU_IMG",
     "QEMU_SYSTEM",
     "SUPPORTED_ARCHES",
@@ -603,8 +641,10 @@ __all__ = [
     "environment_snapshot",
     "get_cores_max",
     "get_ram_max",
+    "host_arch",
     "is_executable_file",
     "kvm_status",
+    "qemu_binary_for",
     "require_binary",
     "resolve_binary",
     "trigger_download",

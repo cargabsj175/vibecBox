@@ -18,7 +18,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Final, Iterable
+from typing import Final, Iterable, Mapping
 
 import vibecBox_core as core
 
@@ -29,7 +29,21 @@ MIN_DISK_GB: Final[int] = 1
 MAX_DISK_GB: Final[int] = 4096
 MAX_NAME_LENGTH: Final[int] = 64
 
+ARCHES: Final[tuple[str, ...]] = ("x86_64", "aarch64", "riscv64")
+DEFAULT_ARCH: Final[str] = "x86_64"
 NETWORK_MODES: Final[tuple[str, ...]] = ("user", "bridge", "none")
+# Modelos de vídeo que cada binario de QEMU puede crear: en aarch64 no hay
+# virtio-vga ni VGA genérico en la máquina virt (comprobado con -device help).
+VIDEO_MODELS_BY_ARCH: Final[Mapping[str, tuple[str, ...]]] = {
+    "x86_64": ("virtio-vga", "virtio-gpu", "std"),
+    "aarch64": ("virtio-gpu",),
+    "riscv64": ("virtio-vga", "virtio-gpu"),
+}
+DEFAULT_VIDEO_BY_ARCH: Final[Mapping[str, str]] = {
+    "x86_64": "virtio-vga",
+    "aarch64": "virtio-gpu",
+    "riscv64": "virtio-vga",
+}
 VIDEO_MODELS: Final[tuple[str, ...]] = ("virtio-vga", "virtio-gpu", "std")
 BOOT_ORDERS: Final[tuple[str, ...]] = ("disk", "cdrom", "network")
 
@@ -74,6 +88,11 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def default_video_for(arch: str) -> str:
+    """Modelo de vídeo recomendado para ``arch``."""
+    return DEFAULT_VIDEO_BY_ARCH.get(arch, DEFAULT_VIDEO_BY_ARCH[DEFAULT_ARCH])
+
+
 def name_errors(
     name: str, *, existing_names: Iterable[str] = ()
 ) -> list[str]:
@@ -116,6 +135,7 @@ class VMConfig:
     disk_gb: int = 20
     disk_path: str = ""
     iso_path: str | None = None
+    arch: str = DEFAULT_ARCH
     network: str = "user"
     video: str = "virtio-vga"
     boot_order: str = "disk"
@@ -168,10 +188,14 @@ class VMConfig:
                 f"El disco debe estar entre {MIN_DISK_GB} y {MAX_DISK_GB} GB."
             )
 
+        if self.arch not in ARCHES:
+            errors.append(f"Arquitectura inválida: {self.arch!r}.")
+        elif self.video not in VIDEO_MODELS_BY_ARCH[self.arch]:
+            errors.append(
+                f"Vídeo inválido para {self.arch}: {self.video!r}."
+            )
         if self.network not in NETWORK_MODES:
             errors.append(f"Red inválida: {self.network!r}.")
-        if self.video not in VIDEO_MODELS:
-            errors.append(f"Vídeo inválido: {self.video!r}.")
         if self.boot_order not in BOOT_ORDERS:
             errors.append(f"Orden de arranque inválido: {self.boot_order!r}.")
 
@@ -210,6 +234,7 @@ class VMConfig:
             "disk_gb": self.disk_gb,
             "disk_path": self.disk_path,
             "iso_path": self.iso_path,
+            "arch": self.arch,
             "network": self.network,
             "video": self.video,
             "boot_order": self.boot_order,
@@ -239,6 +264,7 @@ class VMConfig:
             disk_gb=int(data.get("disk_gb", 20)),
             disk_path=disk_path,
             iso_path=iso_path,
+            arch=str(data.get("arch") or DEFAULT_ARCH),
             network=str(data.get("network", "user")),
             video=str(data.get("video", "virtio-vga")),
             boot_order=str(data.get("boot_order", "disk")),
@@ -316,17 +342,22 @@ class VMStore:
 
 
 __all__ = [
+    "ARCHES",
     "BOOT_ORDERS",
+    "DEFAULT_ARCH",
+    "DEFAULT_VIDEO_BY_ARCH",
     "MAX_DISK_GB",
     "MAX_NAME_LENGTH",
     "MIN_DISK_GB",
     "MIN_RAM_MB",
     "NETWORK_MODES",
     "VIDEO_MODELS",
+    "VIDEO_MODELS_BY_ARCH",
     "VMConfig",
     "VMState",
     "VMStore",
     "VMValidationError",
+    "default_video_for",
     "iso_path_errors",
     "name_errors",
     "slugify",

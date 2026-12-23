@@ -30,13 +30,34 @@ DISK_TIMEOUT_S: Final[float] = 120.0
 QCOW2_MAGIC: Final[bytes] = b"QFI\xfb"
 BOOT_CODES: Final[dict[str, str]] = {"disk": "c", "cdrom": "d", "network": "n"}
 
-# Nombres reales de dispositivo por modelo lógico del modelo de datos.
-# (qxl no se ofrece: este QEMU no lo compila; se comprueba con -device help.)
-VIDEO_DEVICES: Final[dict[str, str]] = {
-    "virtio-vga": "virtio-vga",
-    "virtio-gpu": "virtio-gpu",
-    "std": "VGA",
+# Máquina QEMU por arquitectura de invitado.
+MACHINE_BY_ARCH: Final[dict[str, str]] = {
+    "x86_64": "q35",
+    "aarch64": "virt",
+    "riscv64": "virt",
 }
+
+# Nombres reales de dispositivo por modelo lógico del modelo de datos.
+# (qxl no se ofrece: este QEMU no lo compila; se comprueba con -device help.
+#  En aarch64 virt no existe virtio-vga; el dispositivo de vídeo es
+#  virtio-gpu-pci.)
+VIDEO_DEVICES_BY_ARCH: Final[dict[str, dict[str, str]]] = {
+    "x86_64": {"virtio-vga": "virtio-vga", "virtio-gpu": "virtio-gpu", "std": "VGA"},
+    "aarch64": {"virtio-gpu": "virtio-gpu-pci"},
+    "riscv64": {"virtio-vga": "virtio-vga", "virtio-gpu": "virtio-gpu-pci"},
+}
+VIDEO_DEVICES: Final[dict[str, str]] = VIDEO_DEVICES_BY_ARCH["x86_64"]
+
+# Firmware de arranque para las máquinas virt.
+AARCH64_FIRMWARE_NAME: Final[str] = "edk2-aarch64-code.fd"
+AARCH64_FIRMWARE_PATHS: Final[tuple[str, ...]] = (
+    "/usr/share/qemu/edk2-aarch64-code.fd",
+    "/usr/share/edk2/aarch64/QEMU_EFI.fd",
+    "/usr/share/qemu-efi-aarch64/QEMU_EFI.fd",
+    "/usr/share/AAVMF/AAVMF_CODE.fd",
+)
+AARCH64_FIRMWARE_DESCRIPTOR: Final[str] = "60-edk2-aarch64.json"
+RISCV64_OPENSBI_NAME: Final[str] = "opensbi-riscv64-generic-fw_dynamic.bin"
 
 NETWORK_BRIDGE: Final[str] = os.environ.get("VIBECBOX_BRIDGE", "br0").strip() or "br0"
 
@@ -104,6 +125,36 @@ def _is_managed(program: str) -> bool:
         return False
 
 
+def find_aarch64_firmware(
+    data_dir: str | Path | None = None,
+) -> Path | None:
+    """Firmware UEFI para invitados aarch64, o ``None`` si no aparece.
+
+    Orden: variable de entorno, directorio de datos de QEMU y rutas de distro.
+    """
+    env = os.environ.get("VIBECBOX_AARCH64_FIRMWARE", "").strip()
+    if env:
+        return Path(env).expanduser()
+
+    candidates: list[Path] = []
+    if data_dir is not None:
+        candidates.append(Path(data_dir) / AARCH64_FIRMWARE_NAME)
+    candidates.extend(Path(item) for item in AARCH64_FIRMWARE_PATHS)
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _has_firmware_descriptor(
+    data_dir: str | Path | None, descriptor: str
+) -> bool:
+    """True si QEMU puede cargar el firmware por descriptor (60-edk2-*.json)."""
+    if data_dir is None:
+        return False
+    return (Path(data_dir) / "firmware" / descriptor).is_file()
+
+
 # --------------------------------------------------------------------------- #
 # Argumentos
 # --------------------------------------------------------------------------- #
@@ -134,11 +185,23 @@ def plan_launch(
         raise QemuConfigError("El disco debe ser mayor que cero.")
     if vm.boot_order not in BOOT_CODES:
         raise QemuConfigError(f"Orden de arranque inválido: {vm.boot_order!r}")
-    if vm.video not in VIDEO_DEVICES:
-        raise QemuConfigError(f"Modelo de vídeo no soportado: {vm.video!r}")
+    arch = vm.arch
+    if arch not in MACHINE_BY_ARCH:
+        raise QemuConfigError(f"Arquitectura no soportada: {arch!r}")
+    video_devices = VIDEO_DEVICES_BY_ARCH[arch]
+    if vm.video not in video_devices:
+        raise QemuConfigError(
+            f"Modelo de vídeo no soportado para {arch}: {vm.video!r}"
+        )
 
-    program = qemu_path or core.require_binary(core.QEMU_SYSTEM)
-    kvm = core.check_kvm() if kvm_available is None else kvm_available
+    program = qemu_path or core.require_binary(core.qemu_binary_for(arch))
+    managed = _is_managed(program)
+    resolved_data = find_data_dir(program, explicit=data_dir)
+
+    host_arch = core.host_arch()
+    kvm_host = core.check_kvm() if kvm_available is None else kvm_available
+    # KVM solo acelera invitados de la misma arquitectura que el host.
+    kvm = bool(kvm_host) and arch == host_arch
     warnings: list[str] = []
 
     accel = "kvm" if kvm else "tcg"
@@ -146,7 +209,7 @@ def plan_launch(
         "-name",
         vm.name,
         "-machine",
-        "q35",
+        MACHINE_BY_ARCH[arch],
         "-accel",
         accel,
     ]
@@ -155,9 +218,43 @@ def plan_launch(
         args += ["-cpu", "host"]
     else:
         args += ["-cpu", "max"]
-        warnings.append(
-            "KVM no disponible: se usará TCG (emulación por software, mucho más lenta)."
-        )
+        if kvm_host and arch != host_arch:
+            warnings.append(
+                f"La arquitectura {arch} no se puede acelerar con KVM en un "
+                f"host {host_arch or 'desconocido'}: se usará TCG (emulación "
+                "por software, más lenta)."
+            )
+        else:
+            warnings.append(
+                "KVM no disponible: se usará TCG (emulación por software, mucho más lenta)."
+            )
+
+    # Firmware de las máquinas virt.
+    if arch == "aarch64":
+        firmware = find_aarch64_firmware(data_dir=resolved_data)
+        if firmware is not None:
+            if not firmware.is_file():
+                raise QemuConfigError(
+                    f"El firmware aarch64 no existe: {firmware} "
+                    "(revisa VIBECBOX_AARCH64_FIRMWARE)."
+                )
+            args += ["-bios", str(firmware)]
+        elif not _has_firmware_descriptor(resolved_data, AARCH64_FIRMWARE_DESCRIPTOR):
+            raise QemuConfigError(
+                "No se encontró firmware UEFI para aarch64. Instala edk2-aarch64 "
+                "(edk2-aarch64-code.fd) o qemu-efi-aarch64, o define "
+                "VIBECBOX_AARCH64_FIRMWARE."
+            )
+    elif arch == "riscv64" and managed:
+        # OpenSBI lo carga QEMU desde su directorio de datos; un binario
+        # gestionado sin datos de runtime puede quedarse sin firmware.
+        if resolved_data is None or not (
+            Path(resolved_data) / RISCV64_OPENSBI_NAME
+        ).is_file():
+            warnings.append(
+                "Falta OpenSBI (opensbi-riscv64-generic-fw_dynamic.bin) en los "
+                "datos de QEMU; el invitado riscv64 puede no arrancar."
+            )
 
     args += ["-smp", str(vm.vcpus), "-m", f"{vm.ram_mb}M"]
 
@@ -205,7 +302,7 @@ def plan_launch(
             "con permisos y el puente ya creado en el host."
         )
 
-    args += ["-device", VIDEO_DEVICES[vm.video]]
+    args += ["-device", video_devices[vm.video]]
 
     # Entropía y ratón absoluto: mejoras de UX sin privilegios.
     args += [
@@ -230,8 +327,6 @@ def plan_launch(
         args += ["-display", display]
 
     # Datos de QEMU: solo se fuerza -L si el binario es gestionado o se indica.
-    managed = _is_managed(program)
-    resolved_data = find_data_dir(program, explicit=data_dir)
     if resolved_data is not None and (data_dir is not None or managed):
         args += ["-L", str(resolved_data)]
     elif managed:
@@ -366,17 +461,21 @@ def ensure_disk(vm: models.VMConfig, **kwargs: object) -> Path:
 
 
 __all__ = [
+    "AARCH64_FIRMWARE_NAME",
     "BOOT_CODES",
     "BuildPlan",
     "DISK_TIMEOUT_S",
     "DiskError",
+    "MACHINE_BY_ARCH",
     "QCOW2_MAGIC",
     "QemuConfigError",
     "VIDEO_DEVICES",
+    "VIDEO_DEVICES_BY_ARCH",
     "build_args",
     "create_disk",
     "disk_info",
     "ensure_disk",
+    "find_aarch64_firmware",
     "find_data_dir",
     "plan_launch",
 ]

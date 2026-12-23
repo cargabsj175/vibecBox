@@ -182,6 +182,26 @@ def main(argv: list[str] | None = None) -> int:
     cores = core.get_cores_max()
     check(OK if cores >= 1 else FAIL, "CPUs lógicas", f"{cores} hilos (os.cpu_count)")
 
+    # 6.1 Arquitecturas de invitado soportadas
+    arch_map = {
+        arch: core.qemu_binary_for(arch)
+        for arch in ("x86_64", "aarch64", "riscv64")
+    }
+    host_arch = core.host_arch()
+    check(
+        OK
+        if list(arch_map.values())
+        == ["qemu-system-x86_64", "qemu-system-aarch64", "qemu-system-riscv64"]
+        else FAIL,
+        "Arquitecturas QEMU",
+        ", ".join(arch_map.values()),
+    )
+    check(
+        OK if host_arch in core.QEMU_BY_ARCH else WARN,
+        "Arquitectura del host",
+        host_arch or platform.machine(),
+    )
+
     # 7. Binarios y capacidad de vídeo
     _probe_binaries(args.download, check)
     display = _probe_display(check)
