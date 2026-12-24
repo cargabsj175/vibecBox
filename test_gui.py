@@ -990,6 +990,233 @@ def main(argv: list[str] | None = None) -> int:
         )
         readonly_dialog.deleteLater()
 
+        # Instantáneas y clonado en la GUI.
+        snap_vm_cfg = models.VMConfig(
+            name="VM con instantáneas",
+            disk_gb=1,
+            disk_path=str(tmp_path / "snap-vm.qcow2"),
+        )
+        qemu.create_disk(snap_vm_cfg)
+        store.save(snap_vm_cfg)
+
+        def wait_dialog(dialog, predicate, timeout_steps: int = 400) -> None:
+            worker = getattr(dialog, "_worker", None)
+            if worker is not None:
+                worker.wait(60000)
+            for _ in range(timeout_steps):
+                app.processEvents()
+                if predicate():
+                    break
+                time.sleep(0.01)
+
+        snap_dialog = gui.SnapshotsDialog(
+            store, host, window, existing=snap_vm_cfg
+        )
+        check(
+            OK
+            if snap_dialog.list.count() == 0
+            and snap_dialog.create_button.isEnabled()
+            and not snap_dialog.restore_button.isEnabled()
+            and not snap_dialog.delete_button.isEnabled()
+            else FAIL,
+            "Instantáneas: diálogo inicial",
+            "sin instantáneas",
+        )
+        snap_dialog.name_edit.setText("base")
+        snap_dialog._create_snapshot()
+        wait_dialog(
+            snap_dialog,
+            lambda: not snap_dialog._busy and snap_dialog.list.count() == 1,
+        )
+        created_names = [item.name for item in snap_dialog._snapshots]
+        check(
+            OK
+            if created_names == ["base"]
+            and snap_dialog.name_edit.text() == ""
+            and [
+                item.name
+                for item in qemu.list_snapshots(snap_vm_cfg.resolved_disk_path())
+            ]
+            == ["base"]
+            else FAIL,
+            "Instantáneas: crear desde GUI",
+            ", ".join(created_names) or "ninguna",
+        )
+
+        warnings: list[str] = []
+        original_warning_gui = gui.QMessageBox.warning
+        gui.QMessageBox.warning = (
+            lambda _parent, _title, text, *a, **k: (
+                warnings.append(str(text))
+                or gui.QMessageBox.StandardButton.Ok
+            )
+        )
+        try:
+            snap_dialog.name_edit.setText("base")
+            snap_dialog._create_snapshot()
+        finally:
+            gui.QMessageBox.warning = original_warning_gui
+        check(
+            OK
+            if warnings
+            and "Ya existe una instantánea" in warnings[-1]
+            and snap_dialog.list.count() == 1
+            else FAIL,
+            "Instantáneas: nombre duplicado rechazado",
+            warnings[-1] if warnings else "sin aviso",
+        )
+        snap_dialog.list.setCurrentRow(0)
+        check(
+            OK
+            if snap_dialog.restore_button.isEnabled()
+            and snap_dialog.delete_button.isEnabled()
+            else FAIL,
+            "Instantáneas: botones con selección",
+            "restaurar y eliminar activos",
+        )
+
+        original_question = gui.QMessageBox.question
+        gui.QMessageBox.question = (
+            lambda *a, **k: gui.QMessageBox.StandardButton.Yes
+        )
+        original_save_dialog = gui.QFileDialog.getSaveFileName
+        original_open_dialog = gui.QFileDialog.getOpenFileName
+        backup_path = tmp_path / "copia-gui.qcow2"
+        gui.QFileDialog.getSaveFileName = (
+            lambda *a, **k: (str(backup_path), "")
+        )
+        try:
+            snap_dialog._backup_disk()
+            wait_dialog(
+                snap_dialog,
+                lambda: not snap_dialog._busy
+                and "Copia guardada" in snap_dialog.hint.text(),
+            )
+            backup_ok = (
+                backup_path.is_file()
+                and backup_path.read_bytes()[:4] == qemu.QCOW2_MAGIC
+            )
+            gui.QFileDialog.getOpenFileName = (
+                lambda *a, **k: (str(backup_path), "")
+            )
+            snap_dialog._restore_backup()
+            wait_dialog(
+                snap_dialog,
+                lambda: not snap_dialog._busy
+                and "Disco restaurado" in snap_dialog.hint.text(),
+            )
+            restore_ok = "Disco restaurado" in snap_dialog.hint.text()
+            snap_dialog._restore_snapshot()
+            wait_dialog(snap_dialog, lambda: not snap_dialog._busy)
+            snap_dialog.list.setCurrentRow(0)
+            snap_dialog._delete_snapshot()
+            wait_dialog(snap_dialog, lambda: not snap_dialog._busy)
+            deleted_ok = (
+                not snap_dialog._snapshots
+                and snap_dialog.list.count() == 0
+                and not qemu.list_snapshots(snap_vm_cfg.resolved_disk_path())
+            )
+        finally:
+            gui.QMessageBox.question = original_question
+            gui.QFileDialog.getSaveFileName = original_save_dialog
+            gui.QFileDialog.getOpenFileName = original_open_dialog
+        check(
+            OK if backup_ok and restore_ok and deleted_ok else FAIL,
+            "Instantáneas: copia externa y restaurar",
+            "copia guardada, disco restaurado e instantánea eliminada",
+        )
+        snap_dialog.deleteLater()
+
+        clone_dialog = gui.CloneVMDialog(
+            store, host, window, existing=snap_vm_cfg
+        )
+        clone_dialog.name_edit.setText("VM clonada GUI")
+        clone_dest = tmp_path / "clon-gui.qcow2"
+        clone_dialog.destination_edit.setText(str(clone_dest))
+        clone_dialog._destination_edited(str(clone_dest))
+        clone_dialog.accept()
+        wait_dialog(clone_dialog, lambda: clone_dialog.result_vm is not None)
+        cloned_vm = clone_dialog.result_vm
+        check(
+            OK
+            if cloned_vm is not None
+            and cloned_vm.name == "VM clonada GUI"
+            and cloned_vm.id != snap_vm_cfg.id
+            and store.get(cloned_vm.id) is not None
+            and clone_dest.is_file()
+            and clone_dest.read_bytes()[:4] == qemu.QCOW2_MAGIC
+            else FAIL,
+            "Clonar VM desde GUI",
+            f"{cloned_vm.name} · {cloned_vm.id[:8]}"
+            if cloned_vm
+            else "sin VM",
+        )
+        clone_dialog.deleteLater()
+
+        invalid_clone = gui.CloneVMDialog(
+            store, host, window, existing=snap_vm_cfg
+        )
+        invalid_clone.name_edit.setText("VM clonada GUI")
+        invalid_clone.destination_edit.setText(str(clone_dest))
+        invalid_clone._destination_edited(str(clone_dest))
+        clone_errors = invalid_clone._errors()
+        check(
+            OK
+            if any("Ya existe una VM" in error for error in clone_errors)
+            and any("ya existe" in error for error in clone_errors)
+            else FAIL,
+            "Clonar: validación en diálogo",
+            f"{len(clone_errors)} error(es)",
+        )
+        invalid_clone.deleteLater()
+
+        opened_snapshots: list[str] = []
+        opened_clones: list[str] = []
+
+        class _FakeSnapshotsDialog:
+            def __init__(self, _store, _host, _parent=None, existing=None):
+                opened_snapshots.append(existing.id if existing else "")
+
+            def exec(self):
+                return gui.QDialog.DialogCode.Rejected
+
+        class _FakeCloneDialog:
+            def __init__(self, _store, _host, _parent=None, existing=None):
+                opened_clones.append(existing.id if existing else "")
+                self.result_vm = None
+
+            def exec(self):
+                return gui.QDialog.DialogCode.Rejected
+
+        real_snapshots_cls = gui.SnapshotsDialog
+        real_clone_cls = gui.CloneVMDialog
+        gui.SnapshotsDialog = _FakeSnapshotsDialog  # type: ignore[assignment]
+        gui.CloneVMDialog = _FakeCloneDialog  # type: ignore[assignment]
+        try:
+            window.refresh()
+            window._select_id(snap_vm_cfg.id)
+            actions_enabled = (
+                window.act_snapshots.isEnabled()
+                and window.act_clone.isEnabled()
+            )
+            window.snapshots_vm()
+            window.clone_vm()
+        finally:
+            gui.SnapshotsDialog = real_snapshots_cls
+            gui.CloneVMDialog = real_clone_cls
+        check(
+            OK
+            if actions_enabled
+            and opened_snapshots == [snap_vm_cfg.id]
+            and opened_clones == [snap_vm_cfg.id]
+            else FAIL,
+            "Acciones de instantáneas y clonado",
+            "menú abre los diálogos de la VM",
+        )
+        if cloned_vm is not None:
+            store.delete(cloned_vm.id)
+        store.delete(snap_vm_cfg.id)
+
         # Host con capacidades degradadas.
         degraded_host = gui.HostInfo(
             ram_max_mb=0,

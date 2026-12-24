@@ -15,11 +15,14 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shlex
 import subprocess
+import uuid
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Final
+from typing import Final, Iterable
 
 import models
 import vibecBox_core as core
@@ -28,6 +31,10 @@ LOG = logging.getLogger(__name__)
 
 DISK_TIMEOUT_S: Final[float] = 120.0
 IMPORT_TIMEOUT_S: Final[float] = 6 * 3600.0
+SNAPSHOT_TIMEOUT_S: Final[float] = 6 * 3600.0
+SNAPSHOT_NAME_RE: Final[re.Pattern[str]] = re.compile(
+    r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+)
 QCOW2_MAGIC: Final[bytes] = b"QFI\xfb"
 BLOCK_SECTOR_BYTES: Final[int] = 512
 # Dispositivos que no son discos ni particiones reales para importar.
@@ -811,8 +818,319 @@ def import_disk_image(
     return dest
 
 
+# --------------------------------------------------------------------------- #
+# Instantáneas y clonado con qemu-img
+# --------------------------------------------------------------------------- #
+@dataclass(frozen=True)
+class SnapshotInfo:
+    """Instantánea interna guardada dentro de un disco qcow2."""
+
+    name: str
+    snapshot_id: str = ""
+    date: str = ""
+    vm_state_size: int = 0
+
+
+def snapshot_name_errors(
+    name: str, *, existing: Iterable[str] = ()
+) -> list[str]:
+    """Errores del nombre de una instantánea (lista vacía si es válido)."""
+    cleaned = (name or "").strip()
+    if not cleaned:
+        return ["El nombre de la instantánea no puede estar vacío."]
+    if not SNAPSHOT_NAME_RE.match(cleaned):
+        return [
+            "El nombre de la instantánea debe tener 1-64 caracteres "
+            "(letras, números, '.', '_' o '-') y empezar por letra o número."
+        ]
+    if cleaned in {str(item) for item in existing}:
+        return [f"Ya existe una instantánea llamada «{cleaned}»."]
+    return []
+
+
+def _run_img(
+    tool: str, arguments: list[str], *, timeout: float, action: str
+) -> str:
+    try:
+        completed = subprocess.run(
+            [tool, *arguments],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise DiskError(
+            f"{action} superó el tiempo límite ({timeout} s)."
+        ) from exc
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise DiskError(f"No se pudo ejecutar qemu-img: {exc}") from exc
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout or "").strip()
+        raise DiskError(f"{action} falló ({completed.returncode}): {detail}")
+    return completed.stdout
+
+
+def list_snapshots(
+    path: str | Path, *, qemu_img: str | None = None
+) -> list[SnapshotInfo]:
+    """Instantáneas internas del disco qcow2 (vacío si no tiene)."""
+    info = disk_info(path, qemu_img=qemu_img)
+    raw = info.get("snapshots")
+    if not isinstance(raw, list):
+        return []
+    snapshots: list[SnapshotInfo] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        if not name:
+            continue
+        date = ""
+        seconds = item.get("date-sec")
+        if isinstance(seconds, (int, float)):
+            date = datetime.fromtimestamp(seconds).strftime("%Y-%m-%d %H:%M:%S")
+        state_size = item.get("vm-state-size")
+        snapshots.append(
+            SnapshotInfo(
+                name=str(name),
+                snapshot_id=str(item.get("id") or ""),
+                date=date,
+                vm_state_size=state_size if isinstance(state_size, int) else 0,
+            )
+        )
+    return snapshots
+
+
+def create_snapshot(
+    path: str | Path,
+    name: str,
+    *,
+    qemu_img: str | None = None,
+    timeout: float = SNAPSHOT_TIMEOUT_S,
+) -> SnapshotInfo:
+    """Crea una instantánea interna (la VM debe estar apagada)."""
+    target = Path(path).expanduser()
+    if not target.is_file():
+        raise DiskError(f"El disco no existe: {target}")
+    tool = _resolve_qemu_img(qemu_img)
+    existing = [snap.name for snap in list_snapshots(target, qemu_img=tool)]
+    errors = snapshot_name_errors(name, existing=existing)
+    if errors:
+        raise DiskError("; ".join(errors))
+    clean = name.strip()
+    _run_img(
+        tool,
+        ["snapshot", "-c", clean, str(target)],
+        timeout=timeout,
+        action="qemu-img snapshot -c",
+    )
+    for snap in list_snapshots(target, qemu_img=tool):
+        if snap.name == clean:
+            return snap
+    return SnapshotInfo(name=clean)
+
+
+def _require_snapshot(
+    target: Path, name: str, *, qemu_img: str | None
+) -> None:
+    clean = (name or "").strip()
+    if not clean:
+        raise DiskError("Indica el nombre de la instantánea.")
+    if not target.is_file():
+        raise DiskError(f"El disco no existe: {target}")
+    existing = [snap.name for snap in list_snapshots(target, qemu_img=qemu_img)]
+    if clean not in existing:
+        raise DiskError(f"La instantánea «{clean}» no existe en {target}.")
+
+
+def restore_snapshot(
+    path: str | Path,
+    name: str,
+    *,
+    qemu_img: str | None = None,
+    timeout: float = SNAPSHOT_TIMEOUT_S,
+) -> None:
+    """Restaura una instantánea interna (descarta los cambios posteriores)."""
+    target = Path(path).expanduser()
+    tool = _resolve_qemu_img(qemu_img)
+    _require_snapshot(target, name, qemu_img=tool)
+    _run_img(
+        tool,
+        ["snapshot", "-a", name.strip(), str(target)],
+        timeout=timeout,
+        action="qemu-img snapshot -a",
+    )
+
+
+def delete_snapshot(
+    path: str | Path,
+    name: str,
+    *,
+    qemu_img: str | None = None,
+    timeout: float = SNAPSHOT_TIMEOUT_S,
+) -> None:
+    """Borra una instantánea interna sin tocar el estado actual del disco."""
+    target = Path(path).expanduser()
+    tool = _resolve_qemu_img(qemu_img)
+    _require_snapshot(target, name, qemu_img=tool)
+    _run_img(
+        tool,
+        ["snapshot", "-d", name.strip(), str(target)],
+        timeout=timeout,
+        action="qemu-img snapshot -d",
+    )
+
+
+def convert_qcow2(
+    source: str | Path,
+    destination: str | Path,
+    *,
+    qemu_img: str | None = None,
+    force: bool = False,
+    timeout: float = SNAPSHOT_TIMEOUT_S,
+) -> Path:
+    """Copia un disco qcow2 a otro archivo de forma atómica."""
+    src = Path(source).expanduser()
+    dest = Path(destination).expanduser()
+    if not src.is_file():
+        raise DiskError(f"El origen no existe: {src}")
+    if dest.is_dir():
+        raise DiskError(f"El destino es un directorio: {dest}")
+    try:
+        same = src.resolve() == dest.resolve()
+    except OSError:
+        same = False
+    if same:
+        raise DiskError("El origen y el destino no pueden ser el mismo fichero.")
+    if dest.exists() and not force:
+        raise DiskError(
+            f"El destino ya existe: {dest}. Usa force=True para reemplazarlo."
+        )
+
+    tool = _resolve_qemu_img(qemu_img)
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise DiskError(f"No se pudo crear {dest.parent}: {exc}") from exc
+
+    created = dest.with_name(f".{dest.name}.part")
+    created.unlink(missing_ok=True)
+    try:
+        _run_img(
+            tool,
+            ["convert", "-O", "qcow2", str(src), str(created)],
+            timeout=timeout,
+            action="qemu-img convert",
+        )
+        with created.open("rb") as handle:
+            if handle.read(4) != QCOW2_MAGIC:
+                raise DiskError("qemu-img no generó un qcow2 válido.")
+        os.replace(created, dest)
+    except DiskError:
+        created.unlink(missing_ok=True)
+        raise
+    except OSError as exc:
+        created.unlink(missing_ok=True)
+        raise DiskError(f"No se pudo instalar {dest}: {exc}") from exc
+    return dest
+
+
+def backup_disk(
+    disk: str | Path,
+    destination: str | Path,
+    *,
+    qemu_img: str | None = None,
+    force: bool = False,
+    timeout: float = SNAPSHOT_TIMEOUT_S,
+) -> Path:
+    """Guarda una copia completa del disco en un archivo qcow2 aparte."""
+    return convert_qcow2(
+        disk,
+        destination,
+        qemu_img=qemu_img,
+        force=force,
+        timeout=timeout,
+    )
+
+
+def restore_disk_backup(
+    backup: str | Path,
+    disk: str | Path,
+    *,
+    qemu_img: str | None = None,
+    timeout: float = SNAPSHOT_TIMEOUT_S,
+) -> Path:
+    """Restaura una copia externa sobre el disco de la VM (reemplaza)."""
+    return convert_qcow2(
+        backup,
+        disk,
+        qemu_img=qemu_img,
+        force=True,
+        timeout=timeout,
+    )
+
+
+def clone_vm(
+    vm: models.VMConfig,
+    new_name: str,
+    *,
+    store: models.VMStore,
+    disk_path: str | Path | None = None,
+    qemu_img: str | None = None,
+    force: bool = False,
+) -> models.VMConfig:
+    """Clona una VM apagada: copia su disco y guarda una configuración nueva."""
+    name = (new_name or "").strip()
+    errors = models.name_errors(name, existing_names=store.names())
+    if errors:
+        raise models.VMValidationError(errors)
+    source = vm.resolved_disk_path()
+    if not source.is_file():
+        raise DiskError(f"El disco de la VM no existe: {source}")
+
+    new_id = uuid.uuid4().hex
+    draft = vm.copy_with(
+        id=new_id,
+        name=name,
+        state=models.VMState.STOPPED,
+        created_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    )
+    destination = (
+        Path(disk_path).expanduser()
+        if disk_path
+        else draft.default_disk_path()
+    )
+    config = draft.copy_with(disk_path=str(destination))
+    convert_qcow2(
+        source,
+        destination,
+        qemu_img=qemu_img,
+        force=force,
+    )
+    try:
+        store.save(config)
+    except (OSError, ValueError):
+        destination.unlink(missing_ok=True)
+        raise
+    LOG.info("VM clonada: %s → %s (%s)", vm.name, name, destination)
+    return config
+
+
 __all__ = [
     "AARCH64_FIRMWARE_NAME",
+    "SNAPSHOT_NAME_RE",
+    "SNAPSHOT_TIMEOUT_S",
+    "SnapshotInfo",
+    "backup_disk",
+    "clone_vm",
+    "convert_qcow2",
+    "create_snapshot",
+    "delete_snapshot",
+    "list_snapshots",
+    "restore_disk_backup",
+    "restore_snapshot",
+    "snapshot_name_errors",
     "BLOCK_SECTOR_BYTES",
     "BOOT_CODES",
     "BuildPlan",

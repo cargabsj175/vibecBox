@@ -931,6 +931,184 @@ def main(argv: list[str] | None = None) -> int:
         )
 
         # ---------------------------------------------------------------- #
+        # 7.1 Instantáneas internas, copia externa y clonado
+        # ---------------------------------------------------------------- #
+        snap_vm = vm(disk_path=str(root / "snap" / "vm.qcow2"))
+        snap_disk = qemu.create_disk(snap_vm, qemu_img=qemu_img)
+        base = qemu.create_snapshot(snap_disk, "base", qemu_img=qemu_img)
+        qemu.create_snapshot(snap_disk, "antes-cambios", qemu_img=qemu_img)
+        listed = qemu.list_snapshots(snap_disk, qemu_img=qemu_img)
+        check(
+            OK
+            if base.name == "base"
+            and [item.name for item in listed] == ["base", "antes-cambios"]
+            and all(item.snapshot_id for item in listed)
+            and not qemu.snapshot_name_errors("valida_1")
+            and qemu.snapshot_name_errors("")
+            and qemu.snapshot_name_errors("con espacio")
+            else FAIL,
+            "Instantáneas internas",
+            ", ".join(item.name for item in listed) or "ninguna",
+        )
+        dup_rejected = False
+        try:
+            qemu.create_snapshot(snap_disk, "base", qemu_img=qemu_img)
+        except qemu.DiskError:
+            dup_rejected = True
+        bad_name_rejected = False
+        try:
+            qemu.create_snapshot(snap_disk, "mal nombre", qemu_img=qemu_img)
+        except qemu.DiskError:
+            bad_name_rejected = True
+        check(
+            OK if dup_rejected and bad_name_rejected else FAIL,
+            "Validación de instantáneas",
+            "duplicado y nombre inválido rechazados",
+        )
+        qemu.restore_snapshot(snap_disk, "base", qemu_img=qemu_img)
+        qemu.delete_snapshot(snap_disk, "antes-cambios", qemu_img=qemu_img)
+        after_restore = [
+            item.name for item in qemu.list_snapshots(snap_disk, qemu_img=qemu_img)
+        ]
+        missing_rejected = False
+        try:
+            qemu.restore_snapshot(snap_disk, "no-existe", qemu_img=qemu_img)
+        except qemu.DiskError:
+            missing_rejected = True
+        check(
+            OK if after_restore == ["base"] and missing_rejected else FAIL,
+            "Restaurar y borrar instantánea",
+            ", ".join(after_restore) or "ninguna",
+        )
+
+        backup = qemu.backup_disk(
+            snap_disk, root / "copias" / "copia.qcow2", qemu_img=qemu_img
+        )
+        backup_info = qemu.disk_info(backup, qemu_img=qemu_img)
+        source_info = qemu.disk_info(snap_disk, qemu_img=qemu_img)
+        check(
+            OK
+            if backup.is_file()
+            and backup.read_bytes()[:4] == qemu.QCOW2_MAGIC
+            and backup_info.get("virtual-size") == source_info.get("virtual-size")
+            else FAIL,
+            "Copia externa del disco",
+            backup.name,
+        )
+        backup_rejected = False
+        try:
+            qemu.backup_disk(snap_disk, backup, qemu_img=qemu_img)
+        except qemu.DiskError:
+            backup_rejected = True
+        forced_backup = qemu.backup_disk(
+            snap_disk, backup, qemu_img=qemu_img, force=True
+        )
+        check(
+            OK if backup_rejected and forced_backup == backup else FAIL,
+            "Copia externa no sobrescribe",
+            "force reemplaza",
+        )
+        restored = qemu.restore_disk_backup(backup, snap_disk, qemu_img=qemu_img)
+        check(
+            OK
+            if restored == snap_disk
+            and snap_disk.read_bytes()[:4] == qemu.QCOW2_MAGIC
+            else FAIL,
+            "Restaurar copia externa",
+            snap_disk.name,
+        )
+        same_rejected = False
+        try:
+            qemu.convert_qcow2(snap_disk, snap_disk, qemu_img=qemu_img, force=True)
+        except qemu.DiskError:
+            same_rejected = True
+        missing_backup_rejected = False
+        try:
+            qemu.backup_disk(
+                root / "no-existe.qcow2", root / "x.qcow2", qemu_img=qemu_img
+            )
+        except qemu.DiskError:
+            missing_backup_rejected = True
+        check(
+            OK if same_rejected and missing_backup_rejected else FAIL,
+            "Conversión rechaza origen inválido",
+            "mismo fichero y origen ausente",
+        )
+
+        clone_store = models.VMStore(root / "clone-store")
+        clone_store.save(snap_vm)
+        clone_disk = root / "clones" / "clon.qcow2"
+        clone = qemu.clone_vm(
+            snap_vm,
+            "VM clonada",
+            store=clone_store,
+            disk_path=clone_disk,
+            qemu_img=qemu_img,
+        )
+        clone_info = qemu.disk_info(clone_disk, qemu_img=qemu_img)
+        check(
+            OK
+            if clone.id != snap_vm.id
+            and clone.name == "VM clonada"
+            and clone.disk_path == str(clone_disk)
+            and clone.state == models.VMState.STOPPED
+            and clone_store.get(clone.id) is not None
+            and clone_info.get("virtual-size") == source_info.get("virtual-size")
+            else FAIL,
+            "Clonar VM",
+            f"{clone.name} · {clone.id[:8]}",
+        )
+        duplicate_name_rejected = False
+        try:
+            qemu.clone_vm(
+                snap_vm,
+                "VM clonada",
+                store=clone_store,
+                disk_path=root / "clones" / "otro.qcow2",
+                qemu_img=qemu_img,
+            )
+        except models.VMValidationError:
+            duplicate_name_rejected = True
+        exists_rejected = False
+        try:
+            qemu.clone_vm(
+                snap_vm,
+                "Otra copia",
+                store=clone_store,
+                disk_path=clone_disk,
+                qemu_img=qemu_img,
+            )
+        except qemu.DiskError:
+            exists_rejected = True
+        default_clone = qemu.clone_vm(
+            snap_vm, "Copia por defecto", store=clone_store, qemu_img=qemu_img
+        )
+        missing_source_rejected = False
+        try:
+            qemu.clone_vm(
+                models.VMConfig(
+                    name="Sin disco",
+                    disk_path=str(root / "no-existe.qcow2"),
+                ),
+                "Huérfana",
+                store=clone_store,
+                qemu_img=qemu_img,
+            )
+        except qemu.DiskError:
+            missing_source_rejected = True
+        check(
+            OK
+            if duplicate_name_rejected
+            and exists_rejected
+            and missing_source_rejected
+            and Path(default_clone.disk_path).is_file()
+            and default_clone.id != snap_vm.id
+            else FAIL,
+            "Validación de clonado",
+            "nombre duplicado, destino existente y origen ausente rechazados",
+        )
+
+        # ---------------------------------------------------------------- #
         # 8. Plantillas de SO clásicos
         # ---------------------------------------------------------------- #
         import templates as templates_mod

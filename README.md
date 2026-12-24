@@ -33,6 +33,7 @@ Los principios no negociables de vibecBox son:
 - **Audio y red configurables**: AC97, HDA, ES1370 y Sound Blaster 16; NAT con reenvío SSH, adaptador puente en la red del host y tarjetas virtio-net, e1000, rtl8139 o ne2k_pci.
 - **SO clásicos y distros retro**: disco y CD IDE, buses SCSI y NVMe, disquetera de 1,44 MB (`.img`), CPU 486/Pentium con TCG, sin ACPI ni tablet USB, y **plantillas** para MS-DOS, Windows 3.x/9x y Linux de los 2000 (Mandriva, Red Hat 9, Debian 4, openSUSE 10.2, Knoppix 5).
 - **Discos desde particiones reales**: crea una imagen qcow2 desde una partición o un disco del host, sin `sudo`.
+- **Instantáneas y clonado**: crea, restaura y elimina instantáneas internas del qcow2, guarda copias completas en archivo aparte y clona una VM con su propio disco.
 - **Sin libvirt**: totalmente autónomo, sin daemones de sistema.
 - **Sin VNC/SPICE**: la ventana es nativa de QEMU/GTK-SDL, sin framebuffer embebido.
 - **Descubrimiento de binarios**: `shutil.which()` + directorio gestionado por el usuario.
@@ -248,6 +249,28 @@ imagen como disco.
   propio.
 - Equivalente por línea de comandos:
   `qemu-img convert -f raw -O qcow2 /dev/sdXn ~/.local/share/vibecBox/disks/particion.qcow2`.
+
+## Instantáneas y clonado
+
+`Máquina → Instantáneas…` abre la ventana de copias de la VM seleccionada.
+Todas las operaciones se hacen con la VM apagada:
+
+- **Instantáneas internas**: se guardan dentro del disco qcow2 con
+  `qemu-img snapshot -c/-a/-d`. La lista muestra el nombre y la fecha; puedes
+  crear una instantánea, restaurarla (descarta los cambios posteriores del
+  disco) o eliminarla. El nombre admite letras, números, `.`, `_` y `-`
+  (1-64 caracteres).
+- **Copia completa en archivo aparte**: «Guardar copia…» ejecuta
+  `qemu-img convert -O qcow2` y escribe un qcow2 independiente (por defecto
+  en `~/.local/share/vibecBox/snapshots/`). «Restaurar copia…» reemplaza el
+  disco actual de la VM con esa copia.
+- **Clonar**: `Máquina → Clonar…` pide el nombre de la copia y la ruta del
+  disco nuevo; copia el disco con `qemu-img convert` y guarda una VM nueva
+  apagada con la misma configuración, otro identificador y su propio qcow2.
+
+Las operaciones largas corren fuera del hilo de la interfaz y escriben en un
+`.part` que se valida (magic qcow2) antes de reemplazar el destino. No se usa
+`sudo`.
 
 ## Acceso a CD y medios extraíbles (regla udev opcional)
 

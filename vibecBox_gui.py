@@ -15,6 +15,7 @@ import argparse
 import logging
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -1528,6 +1529,666 @@ class VMSettingsDialog(QDialog):
         super().accept()
 
 
+class _OperationWorker(QThread):
+    """Ejecuta una operación de qemu-img fuera del hilo de la interfaz."""
+
+    succeeded = pyqtSignal(object)
+    failed = pyqtSignal(str)
+
+    def __init__(
+        self, task: Callable[[], object], parent: QObject | None = None
+    ) -> None:
+        super().__init__(parent)
+        self._task = task
+
+    def run(self) -> None:
+        try:
+            result = self._task()
+        except (
+            qemu.DiskError,
+            models.VMValidationError,
+            core.VibecBoxError,
+            OSError,
+            ValueError,
+        ) as exc:
+            self.failed.emit(str(exc))
+            return
+        self.succeeded.emit(result)
+
+
+class SnapshotsDialog(QDialog):
+    """Instantáneas internas del disco y copias completas en archivo aparte."""
+
+    def __init__(
+        self,
+        store: models.VMStore,
+        host: HostInfo,
+        parent: QWidget | None = None,
+        existing: models.VMConfig | None = None,
+    ) -> None:
+        super().__init__(parent)
+        if existing is None:
+            raise ValueError("La ventana de instantáneas necesita una VM.")
+        self.store = store
+        self.host = host
+        self.vm = existing
+        self._snapshots: list[qemu.SnapshotInfo] = []
+        self._worker: _OperationWorker | None = None
+        self._progress: QProgressDialog | None = None
+        self._busy = False
+        self._status_text = ""
+
+        self.setWindowTitle(
+            self.tr("Instantáneas — {name}").format(name=self.vm.name)
+        )
+        self.resize(600, 440)
+
+        note = QLabel(
+            self.tr(
+                "Las instantáneas internas guardan el estado del disco dentro "
+                "del propio qcow2. Apaga la máquina antes de crearlas, "
+                "restaurarlas o borrarlas."
+            )
+        )
+        note.setWordWrap(True)
+        note.setObjectName("EmptyLabel")
+
+        self.list = QListWidget()
+        self.list.itemSelectionChanged.connect(self._update_buttons)
+
+        self.name_edit = QLineEdit()
+        self.name_edit.setMaxLength(64)
+        self.name_edit.setPlaceholderText(
+            self.tr("Nombre de la instantánea (p. ej. antes-de-actualizar)")
+        )
+        self.name_edit.textChanged.connect(self._refresh_hint)
+        self.create_button = QPushButton(self.tr("Crear instantánea"))
+        self.create_button.clicked.connect(self._create_snapshot)
+        name_row = QHBoxLayout()
+        name_row.addWidget(self.name_edit, 1)
+        name_row.addWidget(self.create_button)
+
+        self.restore_button = QPushButton(self.tr("Restaurar"))
+        self.restore_button.clicked.connect(self._restore_snapshot)
+        self.delete_button = QPushButton(self.tr("Eliminar"))
+        self.delete_button.clicked.connect(self._delete_snapshot)
+        snapshot_buttons = QHBoxLayout()
+        snapshot_buttons.addWidget(self.restore_button)
+        snapshot_buttons.addWidget(self.delete_button)
+        snapshot_buttons.addStretch(1)
+
+        backup_box = QGroupBox(self.tr("Copia completa en archivo aparte"))
+        backup_layout = QVBoxLayout(backup_box)
+        backup_note = QLabel(
+            self.tr(
+                "Guarda un qcow2 independiente con todo el disco, o restaura "
+                "una copia sobre el disco actual de la VM."
+            )
+        )
+        backup_note.setWordWrap(True)
+        backup_note.setObjectName("EmptyLabel")
+        self.backup_button = QPushButton(self.tr("Guardar copia…"))
+        self.backup_button.clicked.connect(self._backup_disk)
+        self.restore_backup_button = QPushButton(self.tr("Restaurar copia…"))
+        self.restore_backup_button.clicked.connect(self._restore_backup)
+        backup_buttons = QHBoxLayout()
+        backup_buttons.addWidget(self.backup_button)
+        backup_buttons.addWidget(self.restore_backup_button)
+        backup_buttons.addStretch(1)
+        backup_layout.addWidget(backup_note)
+        backup_layout.addLayout(backup_buttons)
+
+        self.hint = QLabel()
+        self.hint.setWordWrap(True)
+        self.hint.setObjectName("EmptyLabel")
+
+        self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        self.buttons.button(QDialogButtonBox.StandardButton.Close).setText(
+            self.tr("Cerrar")
+        )
+        self.buttons.rejected.connect(self.reject)
+        self.buttons.accepted.connect(self.accept)
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(note)
+        layout.addWidget(self.list, 1)
+        layout.addLayout(name_row)
+        layout.addLayout(snapshot_buttons)
+        layout.addWidget(backup_box)
+        layout.addWidget(self.hint)
+        layout.addWidget(self.buttons)
+
+        self.refresh()
+
+    # -- estado ------------------------------------------------------------ #
+    def refresh(self) -> None:
+        disk = self.vm.resolved_disk_path()
+        selected = self._selected_name()
+        try:
+            self._snapshots = qemu.list_snapshots(disk)
+        except (qemu.DiskError, core.VibecBoxError) as exc:
+            self._snapshots = []
+            self._status_text = self.tr(
+                "No se pudieron leer las instantáneas: {error}"
+            ).format(error=exc)
+        self.list.blockSignals(True)
+        self.list.clear()
+        for snap in self._snapshots:
+            label = f"{snap.name} — {snap.date}" if snap.date else snap.name
+            item = QListWidgetItem(label)
+            item.setData(Qt.ItemDataRole.UserRole, snap.name)
+            self.list.addItem(item)
+            if snap.name == selected:
+                self.list.setCurrentItem(item)
+        self.list.blockSignals(False)
+        self._update_buttons()
+        self._refresh_hint()
+
+    def _selected_name(self) -> str | None:
+        item = self.list.currentItem()
+        if item is None:
+            return None
+        value = item.data(Qt.ItemDataRole.UserRole)
+        return str(value) if value else None
+
+    def _name_errors(self) -> list[str]:
+        disk = self.vm.resolved_disk_path()
+        errors: list[str] = []
+        if not disk.is_file():
+            errors.append(
+                self.tr(
+                    "El disco no existe todavía ({path}); arranca la VM una "
+                    "vez para crearlo."
+                ).format(path=disk)
+            )
+        errors.extend(
+            qemu.snapshot_name_errors(
+                self.name_edit.text(),
+                existing=[snap.name for snap in self._snapshots],
+            )
+        )
+        return errors
+
+    def _refresh_hint(self) -> None:
+        errors = self._name_errors() if not self._busy else []
+        if not self.name_edit.text().strip():
+            errors = [error for error in errors if "vacío" not in error]
+        if errors:
+            text = "\n".join(errors)
+        elif self._status_text:
+            text = self._status_text
+        elif self._snapshots:
+            text = self.tr(
+                "Selecciona una instantánea para restaurarla o eliminarla."
+            )
+        else:
+            text = self.tr("Esta VM no tiene instantáneas internas.")
+        self.hint.setText(text)
+
+    def _update_buttons(self) -> None:
+        enabled = not self._busy
+        has_selection = self._selected_name() is not None
+        self.create_button.setEnabled(enabled)
+        self.restore_button.setEnabled(enabled and has_selection)
+        self.delete_button.setEnabled(enabled and has_selection)
+        self.backup_button.setEnabled(enabled)
+        self.restore_backup_button.setEnabled(enabled)
+        self.name_edit.setEnabled(enabled)
+        self.list.setEnabled(enabled)
+
+    # -- operaciones ------------------------------------------------------- #
+    def _create_snapshot(self) -> None:
+        if self._busy:
+            return
+        if not self.name_edit.text().strip():
+            QMessageBox.warning(
+                self,
+                self.tr("Instantánea no válida"),
+                self.tr("El nombre de la instantánea no puede estar vacío."),
+            )
+            return
+        errors = self._name_errors()
+        if errors:
+            QMessageBox.warning(
+                self, self.tr("Instantánea no válida"), "\n• ".join(errors)
+            )
+            return
+        name = self.name_edit.text().strip()
+        disk = self.vm.resolved_disk_path()
+        self._start_task(
+            self.tr("Creando instantánea…"),
+            lambda: qemu.create_snapshot(disk, name),
+            self._on_snapshot_created,
+        )
+
+    def _on_snapshot_created(self, _result: object) -> None:
+        self.name_edit.clear()
+        self._status_text = self.tr("Instantánea creada.")
+        self.refresh()
+
+    def _restore_snapshot(self) -> None:
+        if self._busy:
+            return
+        name = self._selected_name()
+        if not name:
+            return
+        answer = QMessageBox.question(
+            self,
+            self.tr("Restaurar instantánea"),
+            self.tr(
+                "¿Restaurar «{name}»?\n\nSe descartan los cambios "
+                "posteriores del disco."
+            ).format(name=name),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        disk = self.vm.resolved_disk_path()
+        self._start_task(
+            self.tr("Restaurando instantánea…"),
+            lambda: qemu.restore_snapshot(disk, name),
+            lambda _result: self._after_action(
+                self.tr("Instantánea «{name}» restaurada.").format(name=name)
+            ),
+        )
+
+    def _delete_snapshot(self) -> None:
+        if self._busy:
+            return
+        name = self._selected_name()
+        if not name:
+            return
+        answer = QMessageBox.question(
+            self,
+            self.tr("Eliminar instantánea"),
+            self.tr("¿Eliminar la instantánea «{name}»?").format(name=name),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        disk = self.vm.resolved_disk_path()
+        self._start_task(
+            self.tr("Eliminando instantánea…"),
+            lambda: qemu.delete_snapshot(disk, name),
+            lambda _result: self._after_action(
+                self.tr("Instantánea «{name}» eliminada.").format(name=name)
+            ),
+        )
+
+    def _after_action(self, message: str) -> None:
+        self._status_text = message
+        self.refresh()
+
+    def _backup_disk(self) -> None:
+        if self._busy:
+            return
+        disk = self.vm.resolved_disk_path()
+        if not disk.is_file():
+            QMessageBox.warning(
+                self,
+                self.tr("Sin disco"),
+                self.tr("El disco no existe todavía: {path}").format(path=disk),
+            )
+            return
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        folder = core.data_home() / "snapshots"
+        folder.mkdir(parents=True, exist_ok=True)
+        suggestion = folder / f"{self.vm.slug}-{stamp}.qcow2"
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            self.tr("Guardar copia del disco"),
+            str(suggestion),
+            self.tr("Imágenes qcow2 (*.qcow2);;Todos los ficheros (*)"),
+        )
+        if not path:
+            return
+        destination = Path(path)
+        if not destination.suffix:
+            destination = destination.with_suffix(".qcow2")
+        self._start_task(
+            self.tr("Guardando copia del disco…"),
+            lambda: str(qemu.backup_disk(disk, destination)),
+            self._on_backup_saved,
+        )
+
+    def _on_backup_saved(self, result: object) -> None:
+        self._status_text = self.tr("Copia guardada en: {path}").format(
+            path=result
+        )
+        self._refresh_hint()
+
+    def _restore_backup(self) -> None:
+        if self._busy:
+            return
+        disk = self.vm.resolved_disk_path()
+        folder = core.data_home() / "snapshots"
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            self.tr("Seleccionar copia del disco"),
+            str(folder if folder.is_dir() else Path.home()),
+            self.tr("Imágenes qcow2 (*.qcow2);;Todos los ficheros (*)"),
+        )
+        if not path:
+            return
+        answer = QMessageBox.question(
+            self,
+            self.tr("Restaurar copia"),
+            self.tr(
+                "¿Restaurar la copia «{name}» sobre el disco actual?\n\n"
+                "Se reemplaza todo el contenido del disco."
+            ).format(name=Path(path).name),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        backup = Path(path)
+        self._start_task(
+            self.tr("Restaurando copia del disco…"),
+            lambda: str(qemu.restore_disk_backup(backup, disk)),
+            lambda result: self._after_action(
+                self.tr("Disco restaurado desde: {path}").format(path=backup)
+            ),
+        )
+
+    # -- tarea en segundo plano -------------------------------------------- #
+    def _start_task(
+        self,
+        title: str,
+        task: Callable[[], object],
+        on_success: Callable[[object], None],
+    ) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            return
+        self._busy = True
+        self._success_callback = on_success
+        self._update_buttons()
+        self._progress = QProgressDialog(title, None, 0, 0, self)
+        self._progress.setWindowTitle(title)
+        self._progress.setWindowModality(Qt.WindowModality.WindowModal)
+        self._progress.setCancelButton(None)
+        self._progress.setMinimumDuration(0)
+        self._progress.setValue(0)
+        self._progress.show()
+
+        worker = _OperationWorker(task, self)
+        worker.succeeded.connect(self._handle_success)
+        worker.failed.connect(self._on_task_failed)
+        self._worker = worker
+        worker.start()
+
+    def _handle_success(self, result: object) -> None:
+        self._finish_task()
+        callback = self._success_callback
+        self._success_callback = None
+        if callback is not None:
+            callback(result)
+
+    def _finish_task(self) -> None:
+        self._busy = False
+        if self._progress is not None:
+            self._progress.setValue(0)
+            self._progress.close()
+            self._progress.deleteLater()
+            self._progress = None
+        self._update_buttons()
+
+    def _on_task_failed(self, message: str) -> None:
+        self._finish_task()
+        QMessageBox.critical(
+            self, self.tr("No se pudo completar la operación"), message
+        )
+
+    def reject(self) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            return
+        super().reject()
+
+
+class CloneVMDialog(QDialog):
+    """Clona una VM apagada con qemu-img y guarda una configuración nueva."""
+
+    def __init__(
+        self,
+        store: models.VMStore,
+        host: HostInfo,
+        parent: QWidget | None = None,
+        existing: models.VMConfig | None = None,
+    ) -> None:
+        super().__init__(parent)
+        if existing is None:
+            raise ValueError("La ventana de clonado necesita una VM.")
+        self.store = store
+        self.host = host
+        self.vm = existing
+        self.result_vm: models.VMConfig | None = None
+        self._worker: _OperationWorker | None = None
+        self._progress: QProgressDialog | None = None
+        self._auto_destination = True
+
+        self.setWindowTitle(
+            self.tr("Clonar — {name}").format(name=self.vm.name)
+        )
+        self.resize(620, 300)
+
+        source = self.vm.resolved_disk_path()
+        source_label = QLabel(str(source))
+        source_label.setObjectName("ValueLabel")
+        source_label.setWordWrap(True)
+        source_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+
+        default_name = f"{self.vm.name} (copia)"[: models.MAX_NAME_LENGTH]
+        self.name_edit = QLineEdit(default_name)
+        self.name_edit.setMaxLength(models.MAX_NAME_LENGTH)
+        self.name_edit.textChanged.connect(self._name_changed)
+
+        self.destination_edit = QLineEdit()
+        self.destination_edit.textEdited.connect(self._destination_edited)
+        browse = QPushButton(self.tr("Examinar…"))
+        browse.clicked.connect(self._pick_destination)
+        destination_row = QHBoxLayout()
+        destination_row.addWidget(self.destination_edit, 1)
+        destination_row.addWidget(browse)
+        self._set_suggested_destination()
+
+        note = QLabel(
+            self.tr(
+                "La copia tendrá su propio disco qcow2 y una configuración "
+                "nueva (nombre, identificador y ruta). La VM original no cambia."
+            )
+        )
+        note.setWordWrap(True)
+        note.setObjectName("EmptyLabel")
+
+        self.hint = QLabel()
+        self.hint.setWordWrap(True)
+        self.hint.setObjectName("EmptyLabel")
+
+        self.buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel
+        )
+        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setText(
+            self.tr("Clonar")
+        )
+        self.buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(
+            self.tr("Cancelar")
+        )
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+
+        form = QFormLayout()
+        form.addRow(self.tr("Disco original:"), source_label)
+        form.addRow(self.tr("Nombre de la copia:"), self.name_edit)
+        form.addRow(self.tr("Disco de la copia:"), destination_row)
+
+        layout = QVBoxLayout(self)
+        layout.addLayout(form)
+        layout.addWidget(note)
+        layout.addWidget(self.hint)
+        layout.addWidget(self.buttons)
+
+        self._refresh_hint()
+
+    # -- campos ------------------------------------------------------------ #
+    def _set_suggested_destination(self) -> None:
+        name = self.name_edit.text().strip() or "vm"
+        suggestion = models.VMConfig(name=name).default_disk_path()
+        self.destination_edit.setText(str(suggestion))
+
+    def _name_changed(self, _text: str) -> None:
+        if self._auto_destination:
+            self._set_suggested_destination()
+        self._refresh_hint()
+
+    def _destination_edited(self, _text: str) -> None:
+        self._auto_destination = False
+        self._refresh_hint()
+
+    def _pick_destination(self) -> None:
+        current = self.destination_edit.text().strip() or str(Path.home())
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            self.tr("Seleccionar disco de la copia"),
+            current,
+            self.tr("Imágenes qcow2 (*.qcow2);;Todos los ficheros (*)"),
+        )
+        if path:
+            target = Path(path)
+            self.destination_edit.setText(
+                str(target) if target.suffix else f"{target}.qcow2"
+            )
+            self._auto_destination = False
+            self._refresh_hint()
+
+    # -- validación -------------------------------------------------------- #
+    def _errors(self) -> list[str]:
+        errors = models.name_errors(
+            self.name_edit.text(), existing_names=self.store.names()
+        )
+        source = self.vm.resolved_disk_path()
+        if not source.is_file():
+            errors.append(
+                self.tr(
+                    "El disco original no existe todavía: {path}"
+                ).format(path=source)
+            )
+        destination = self.destination_edit.text().strip()
+        if not destination:
+            errors.append(
+                self.tr("Indica el fichero de disco de la copia (.qcow2).")
+            )
+        else:
+            dest = Path(destination).expanduser()
+            if dest.is_dir():
+                errors.append(
+                    self.tr("El destino es un directorio: {path}").format(
+                        path=dest
+                    )
+                )
+            elif dest.exists():
+                errors.append(
+                    self.tr(
+                        "El destino ya existe: {path}. Elige otro fichero."
+                    ).format(path=dest)
+                )
+            try:
+                if dest.resolve() == source.resolve():
+                    errors.append(
+                        self.tr(
+                            "El destino no puede ser el mismo disco que la VM "
+                            "original."
+                        )
+                    )
+            except OSError:
+                pass
+        return errors
+
+    def _refresh_hint(self) -> None:
+        errors = self._errors()
+        self.hint.setText(
+            "\n".join(errors)
+            if errors
+            else self.tr(
+                "Se copiará el disco completo y se creará una VM apagada con "
+                "la misma configuración."
+            )
+        )
+
+    # -- ejecución --------------------------------------------------------- #
+    def _close_progress(self) -> None:
+        self.buttons.setEnabled(True)
+        self.name_edit.setEnabled(True)
+        self.destination_edit.setEnabled(True)
+        if self._progress is not None:
+            self._progress.setValue(0)
+            self._progress.close()
+            self._progress.deleteLater()
+            self._progress = None
+
+    def accept(self) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            return
+        errors = self._errors()
+        if errors:
+            QMessageBox.warning(
+                self, self.tr("Datos no válidos"), "\n• ".join(errors)
+            )
+            return
+        name = self.name_edit.text().strip()
+        destination = str(
+            Path(self.destination_edit.text().strip()).expanduser()
+        )
+        self.buttons.setEnabled(False)
+        self.name_edit.setEnabled(False)
+        self.destination_edit.setEnabled(False)
+
+        self._progress = QProgressDialog(
+            self.tr("Clonando el disco de la VM…"), None, 0, 0, self
+        )
+        self._progress.setWindowTitle(self.tr("Clonar máquina virtual"))
+        self._progress.setWindowModality(Qt.WindowModality.WindowModal)
+        self._progress.setCancelButton(None)
+        self._progress.setMinimumDuration(0)
+        self._progress.setValue(0)
+        self._progress.show()
+
+        worker = _OperationWorker(
+            lambda: qemu.clone_vm(
+                self.vm,
+                name,
+                store=self.store,
+                disk_path=destination,
+            ),
+            self,
+        )
+        worker.succeeded.connect(self._on_cloned)
+        worker.failed.connect(self._on_clone_failed)
+        self._worker = worker
+        worker.start()
+
+    def _on_cloned(self, result: object) -> None:
+        self._close_progress()
+        if isinstance(result, models.VMConfig):
+            self.result_vm = result
+        super().accept()
+
+    def _on_clone_failed(self, message: str) -> None:
+        self._close_progress()
+        QMessageBox.critical(
+            self, self.tr("No se pudo clonar la máquina"), message
+        )
+
+    def reject(self) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            return
+        super().reject()
+
+
 # --------------------------------------------------------------------------- #
 # Diagnóstico del host
 # --------------------------------------------------------------------------- #
@@ -2131,6 +2792,18 @@ class MainWindow(QMainWindow):
         self.act_edit.setStatusTip(self.tr("Editar la máquina seleccionada"))
         self.act_edit.triggered.connect(self.edit_vm)
 
+        self.act_snapshots = QAction(self.tr("&Instantáneas…"), self)
+        self.act_snapshots.setStatusTip(
+            self.tr("Crear, restaurar o borrar instantáneas del disco")
+        )
+        self.act_snapshots.triggered.connect(self.snapshots_vm)
+
+        self.act_clone = QAction(self.tr("C&lonar…"), self)
+        self.act_clone.setStatusTip(
+            self.tr("Crear una copia completa de la máquina seleccionada")
+        )
+        self.act_clone.triggered.connect(self.clone_vm)
+
         self.act_start = QAction(
             standard_icon(self, QStyle.StandardPixmap.SP_MediaPlay),
             self.tr("&Iniciar"),
@@ -2209,6 +2882,10 @@ class MainWindow(QMainWindow):
 
         machine_menu = bar.addMenu(self.tr("&Máquina"))
         machine_menu.addAction(self.act_edit)
+        machine_menu.addSeparator()
+        machine_menu.addAction(self.act_snapshots)
+        machine_menu.addAction(self.act_clone)
+        machine_menu.addSeparator()
         machine_menu.addAction(self.act_start)
         machine_menu.addSeparator()
         machine_menu.addAction(self.act_stop)
@@ -2518,6 +3195,8 @@ class MainWindow(QMainWindow):
         self.act_stop.setEnabled(running)
         self.act_force.setEnabled(running)
         self.act_edit.setEnabled(present and not running)
+        self.act_snapshots.setEnabled(present and not running)
+        self.act_clone.setEnabled(present and not running)
         self.act_delete.setEnabled(present and not running)
 
         self.btn_start.setEnabled(present and not running)
@@ -2614,6 +3293,38 @@ class MainWindow(QMainWindow):
         if dialog.exec() == QDialog.DialogCode.Accepted and dialog.result_config:
             self.refresh()
             self._select_id(dialog.result_config.id)
+
+    def snapshots_vm(self) -> None:
+        vm = self.selected_vm()
+        if vm is None:
+            return
+        if self._is_running(vm.id):
+            self.statusBar().showMessage(
+                self.tr("Apaga la máquina antes de usar las instantáneas."),
+                5000,
+            )
+            return
+        SnapshotsDialog(self.store, self.host, self, existing=vm).exec()
+
+    def clone_vm(self) -> None:
+        vm = self.selected_vm()
+        if vm is None:
+            return
+        if self._is_running(vm.id):
+            self.statusBar().showMessage(
+                self.tr("Apaga la máquina antes de clonarla."), 5000
+            )
+            return
+        dialog = CloneVMDialog(self.store, self.host, self, existing=vm)
+        if dialog.exec() == QDialog.DialogCode.Accepted and dialog.result_vm:
+            self.refresh()
+            self._select_id(dialog.result_vm.id)
+            self.statusBar().showMessage(
+                self.tr("Máquina clonada: {name}").format(
+                    name=dialog.result_vm.name
+                ),
+                6000,
+            )
 
     def import_disk(self) -> None:
         dialog = ImportDiskDialog(self.store, self.host, self)
