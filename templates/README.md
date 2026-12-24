@@ -1,8 +1,10 @@
 # Plantillas de vibecBox
 
 Las plantillas rellenan los valores de una máquina virtual nueva desde el
-asistente «Nueva máquina virtual». Vienen plantillas para sistemas clásicos y
-Linux de los años 2000:
+asistente «Nueva máquina virtual». Vienen plantillas para sistemas clásicos,
+Linux de los años 2000, Windows moderno y distribuciones actuales:
+
+Clásicos y retro:
 
 - `dos.ini` — MS-DOS 6.22
 - `windows-3x.ini` — Windows 3.1 / 3.11
@@ -13,6 +15,21 @@ Linux de los años 2000:
 - `debian-4.ini` — Debian GNU/Linux 4.0 «Etch»
 - `opensuse-10.ini` — openSUSE 10.2
 - `knoppix-5.ini` — Knoppix 5 (live CD)
+- `linux-2x.ini` — Linux kernel 2.x (genérico, retro)
+
+Windows moderno:
+
+- `windows-xp.ini` — Windows XP (2001)
+- `windows-vista.ini` — Windows Vista (2006)
+- `windows-7.ini` — Windows 7 (2009)
+- `windows-8.ini` — Windows 8 / 8.1 (2012/2013)
+- `windows-10.ini` — Windows 10 (2015)
+- `windows-11.ini` — Windows 11 (2021)
+
+Linux actual:
+
+- `ubuntu.ini` — Ubuntu (moderno, LTS)
+- `archlinux.ini` — Arch Linux (rolling release)
 
 Los Linux de los años 2000 usan `machine = pc` y `disk_bus = ide` (sus
 kernels no siempre conocen AHCI ni VirtIO), vídeo `vmware`, sonido `ac97` y
