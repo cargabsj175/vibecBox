@@ -925,9 +925,6 @@ def create_snapshot(
         timeout=timeout,
         action="qemu-img snapshot -c",
     )
-    for snap in list_snapshots(target, qemu_img=tool):
-        if snap.name == clean:
-            return snap
     return SnapshotInfo(name=clean)
 
 
@@ -1036,41 +1033,6 @@ def convert_qcow2(
     return dest
 
 
-def backup_disk(
-    disk: str | Path,
-    destination: str | Path,
-    *,
-    qemu_img: str | None = None,
-    force: bool = False,
-    timeout: float = SNAPSHOT_TIMEOUT_S,
-) -> Path:
-    """Guarda una copia completa del disco en un archivo qcow2 aparte."""
-    return convert_qcow2(
-        disk,
-        destination,
-        qemu_img=qemu_img,
-        force=force,
-        timeout=timeout,
-    )
-
-
-def restore_disk_backup(
-    backup: str | Path,
-    disk: str | Path,
-    *,
-    qemu_img: str | None = None,
-    timeout: float = SNAPSHOT_TIMEOUT_S,
-) -> Path:
-    """Restaura una copia externa sobre el disco de la VM (reemplaza)."""
-    return convert_qcow2(
-        backup,
-        disk,
-        qemu_img=qemu_img,
-        force=True,
-        timeout=timeout,
-    )
-
-
 def clone_vm(
     vm: models.VMConfig,
     new_name: str,
@@ -1117,20 +1079,45 @@ def clone_vm(
     return config
 
 
-def delete_vm_files(vm: models.VMConfig) -> list[Path]:
-    """Borra el disco qcow2 de una VM y sus copias externas por defecto."""
+def _resolved_key(path: Path) -> Path:
+    try:
+        return path.resolve()
+    except OSError:
+        return path
+
+
+def disk_is_shared(vm: models.VMConfig, store: models.VMStore) -> bool:
+    """Indica si otra VM del almacén usa el mismo fichero de disco."""
+    target = _resolved_key(vm.resolved_disk_path())
+    return any(
+        other.id != vm.id
+        and _resolved_key(other.resolved_disk_path()) == target
+        for other in store.list()
+    )
+
+
+def delete_vm_files(
+    vm: models.VMConfig, *, store: models.VMStore | None = None
+) -> list[Path]:
+    """Borra el disco de la VM y sus copias externas por defecto.
+
+    Si se pasa ``store`` y otra VM usa el mismo disco, el disco se conserva.
+    """
     removed: list[Path] = []
     disk = vm.resolved_disk_path()
+    skip_disk = store is not None and disk_is_shared(vm, store)
     try:
-        if disk.is_file():
+        if not skip_disk and disk.is_file():
             disk.unlink()
             removed.append(disk)
     except OSError as exc:
         raise DiskError(f"No se pudo borrar el disco {disk}: {exc}") from exc
 
-    snapshots_dir = core.data_home() / "snapshots"
-    if snapshots_dir.is_dir():
-        for path in sorted(snapshots_dir.glob(f"{vm.slug}-*.qcow2")):
+    folder = core.data_home() / "snapshots" / vm.id
+    if folder.is_dir():
+        for path in sorted(folder.iterdir()):
+            if not path.is_file():
+                continue
             try:
                 path.unlink()
                 removed.append(path)
@@ -1138,6 +1125,10 @@ def delete_vm_files(vm: models.VMConfig) -> list[Path]:
                 raise DiskError(
                     f"No se pudo borrar la copia {path}: {exc}"
                 ) from exc
+        try:
+            folder.rmdir()
+        except OSError:
+            pass
     return removed
 
 
@@ -1147,13 +1138,12 @@ __all__ = [
     "delete_vm_files",
     "SNAPSHOT_TIMEOUT_S",
     "SnapshotInfo",
-    "backup_disk",
     "clone_vm",
     "convert_qcow2",
     "create_snapshot",
     "delete_snapshot",
+    "disk_is_shared",
     "list_snapshots",
-    "restore_disk_backup",
     "restore_snapshot",
     "snapshot_name_errors",
     "BLOCK_SECTOR_BYTES",

@@ -981,7 +981,7 @@ def main(argv: list[str] | None = None) -> int:
             ", ".join(after_restore) or "ninguna",
         )
 
-        backup = qemu.backup_disk(
+        backup = qemu.convert_qcow2(
             snap_disk, root / "copias" / "copia.qcow2", qemu_img=qemu_img
         )
         backup_info = qemu.disk_info(backup, qemu_img=qemu_img)
@@ -997,10 +997,10 @@ def main(argv: list[str] | None = None) -> int:
         )
         backup_rejected = False
         try:
-            qemu.backup_disk(snap_disk, backup, qemu_img=qemu_img)
+            qemu.convert_qcow2(snap_disk, backup, qemu_img=qemu_img)
         except qemu.DiskError:
             backup_rejected = True
-        forced_backup = qemu.backup_disk(
+        forced_backup = qemu.convert_qcow2(
             snap_disk, backup, qemu_img=qemu_img, force=True
         )
         check(
@@ -1008,7 +1008,9 @@ def main(argv: list[str] | None = None) -> int:
             "Copia externa no sobrescribe",
             "force reemplaza",
         )
-        restored = qemu.restore_disk_backup(backup, snap_disk, qemu_img=qemu_img)
+        restored = qemu.convert_qcow2(
+            backup, snap_disk, qemu_img=qemu_img, force=True
+        )
         check(
             OK
             if restored == snap_disk
@@ -1024,7 +1026,7 @@ def main(argv: list[str] | None = None) -> int:
             same_rejected = True
         missing_backup_rejected = False
         try:
-            qemu.backup_disk(
+            qemu.convert_qcow2(
                 root / "no-existe.qcow2", root / "x.qcow2", qemu_img=qemu_img
             )
         except qemu.DiskError:
@@ -1114,11 +1116,12 @@ def main(argv: list[str] | None = None) -> int:
             disk_path=str(root / "borrar" / "vm.qcow2"),
         )
         delete_disk = qemu.create_disk(delete_vm_cfg, qemu_img=qemu_img)
-        snap_dir = core.data_home() / "snapshots"
+        snap_dir = core.data_home() / "snapshots" / delete_vm_cfg.id
         snap_dir.mkdir(parents=True, exist_ok=True)
         default_backup = snap_dir / f"{delete_vm_cfg.slug}-20260101-000000.qcow2"
         default_backup.write_bytes(b"copia")
-        other_backup = snap_dir / "otra-vm-20260101-000000.qcow2"
+        other_backup = core.data_home() / "snapshots" / "otra" / "copia.qcow2"
+        other_backup.parent.mkdir(parents=True, exist_ok=True)
         other_backup.write_bytes(b"otra")
         removed_files = qemu.delete_vm_files(delete_vm_cfg)
         check(
@@ -1137,6 +1140,28 @@ def main(argv: list[str] | None = None) -> int:
             OK if missing_removed == [] else FAIL,
             "Borrar VM sin archivos",
             "sin error si ya no existen",
+        )
+        shared_store = models.VMStore(root / "shared-store")
+        shared_one = models.VMConfig(
+            name="VM compartida 1",
+            disk_gb=1,
+            disk_path=str(root / "compartido" / "vm.qcow2"),
+        )
+        shared_two = shared_one.copy_with(
+            id="vm-compartida-2", name="VM compartida 2"
+        )
+        shared_disk = qemu.create_disk(shared_one, qemu_img=qemu_img)
+        shared_store.save(shared_one)
+        shared_store.save(shared_two)
+        shared_removed = qemu.delete_vm_files(shared_one, store=shared_store)
+        check(
+            OK
+            if shared_disk.exists()
+            and qemu.disk_is_shared(shared_one, shared_store)
+            and shared_removed == []
+            else FAIL,
+            "Disco compartido entre VMs",
+            "el disco se conserva al borrar una VM",
         )
 
         # ---------------------------------------------------------------- #

@@ -262,7 +262,7 @@ Todas las operaciones se hacen con la VM apagada:
   (1-64 caracteres).
 - **Copia completa en archivo aparte**: «Guardar copia…» ejecuta
   `qemu-img convert -O qcow2` y escribe un qcow2 independiente (por defecto
-  en `~/.local/share/vibecBox/snapshots/`). «Restaurar copia…» reemplaza el
+  en `~/.local/share/vibecBox/snapshots/<id>/`). «Restaurar copia…» reemplaza el
   disco actual de la VM con esa copia.
 - **Clonar**: `Máquina → Clonar…` pide el nombre de la copia y la ruta del
   disco nuevo; copia el disco con `qemu-img convert` y guarda una VM nueva
@@ -273,10 +273,14 @@ Las operaciones largas corren fuera del hilo de la interfaz y escriben en un
 `sudo`.
 
 Al eliminar una VM (`Máquina → Eliminar` o el botón «Eliminar») se borran su
-configuración JSON, su disco qcow2 y las copias externas que estén en la
-carpeta de instantáneas de vibecBox con el nombre de esa VM. La ventana de
-confirmación muestra la ruta del disco antes de borrar. Las copias guardadas
-en otra ruta no se tocan.
+configuración JSON, su disco qcow2 y las copias externas guardadas en su
+carpeta `~/.local/share/vibecBox/snapshots/<id>/`. La ventana de confirmación
+muestra la ruta del disco antes de borrar. Si otra VM usa el mismo disco, el
+disco se conserva. Las copias guardadas en otra ruta no se tocan.
+
+La copia externa guarda el estado actual del disco, sin sus instantáneas
+internas. Restaurar una copia reemplaza el disco completo y pierde las
+instantáneas internas que tuviera.
 
 ## Acceso a CD y medios extraíbles (regla udev opcional)
 

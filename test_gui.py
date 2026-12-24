@@ -1009,9 +1009,7 @@ def main(argv: list[str] | None = None) -> int:
                     break
                 time.sleep(0.01)
 
-        snap_dialog = gui.SnapshotsDialog(
-            store, host, window, existing=snap_vm_cfg
-        )
+        snap_dialog = gui.SnapshotsDialog(window, existing=snap_vm_cfg)
         check(
             OK
             if snap_dialog.list.count() == 0
@@ -1128,7 +1126,7 @@ def main(argv: list[str] | None = None) -> int:
         snap_dialog.deleteLater()
 
         clone_dialog = gui.CloneVMDialog(
-            store, host, window, existing=snap_vm_cfg
+            store, window, existing=snap_vm_cfg
         )
         clone_dialog.name_edit.setText("VM clonada GUI")
         clone_dest = tmp_path / "clon-gui.qcow2"
@@ -1154,7 +1152,7 @@ def main(argv: list[str] | None = None) -> int:
         clone_dialog.deleteLater()
 
         invalid_clone = gui.CloneVMDialog(
-            store, host, window, existing=snap_vm_cfg
+            store, window, existing=snap_vm_cfg
         )
         invalid_clone.name_edit.setText("VM clonada GUI")
         invalid_clone.destination_edit.setText(str(clone_dest))
@@ -1174,14 +1172,14 @@ def main(argv: list[str] | None = None) -> int:
         opened_clones: list[str] = []
 
         class _FakeSnapshotsDialog:
-            def __init__(self, _store, _host, _parent=None, existing=None):
+            def __init__(self, _parent=None, existing=None):
                 opened_snapshots.append(existing.id if existing else "")
 
             def exec(self):
                 return gui.QDialog.DialogCode.Rejected
 
         class _FakeCloneDialog:
-            def __init__(self, _store, _host, _parent=None, existing=None):
+            def __init__(self, _store, _parent=None, existing=None):
                 opened_clones.append(existing.id if existing else "")
                 self.result_vm = None
 
@@ -1442,7 +1440,7 @@ def main(argv: list[str] | None = None) -> int:
             disk_path=str(tmp_path / "del-vm.qcow2"),
         )
         del_disk = qemu.create_disk(del_vm)
-        del_snap_dir = core.data_home() / "snapshots"
+        del_snap_dir = core.data_home() / "snapshots" / del_vm.id
         del_snap_dir.mkdir(parents=True, exist_ok=True)
         del_backup = del_snap_dir / f"{del_vm.slug}-20260101-000000.qcow2"
         del_backup.write_bytes(b"copia")
