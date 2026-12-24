@@ -272,6 +272,12 @@ Las operaciones largas corren fuera del hilo de la interfaz y escriben en un
 `.part` que se valida (magic qcow2) antes de reemplazar el destino. No se usa
 `sudo`.
 
+Al eliminar una VM (`Máquina → Eliminar` o el botón «Eliminar») se borran su
+configuración JSON, su disco qcow2 y las copias externas que estén en la
+carpeta de instantáneas de vibecBox con el nombre de esa VM. La ventana de
+confirmación muestra la ruta del disco antes de borrar. Las copias guardadas
+en otra ruta no se tocan.
+
 ## Acceso a CD y medios extraíbles (regla udev opcional)
 
 Para usar un CD/DVD (`/dev/sr0`) o un disco USB como disco o ISO de una VM,

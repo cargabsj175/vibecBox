@@ -1435,6 +1435,47 @@ def main(argv: list[str] | None = None) -> int:
             str(configured),
         )
 
+        # Eliminar VM borra el disco y las copias externas por defecto.
+        del_vm = models.VMConfig(
+            name="VM a eliminar",
+            disk_gb=1,
+            disk_path=str(tmp_path / "del-vm.qcow2"),
+        )
+        del_disk = qemu.create_disk(del_vm)
+        del_snap_dir = core.data_home() / "snapshots"
+        del_snap_dir.mkdir(parents=True, exist_ok=True)
+        del_backup = del_snap_dir / f"{del_vm.slug}-20260101-000000.qcow2"
+        del_backup.write_bytes(b"copia")
+        store.save(del_vm)
+        window.refresh()
+        window._select_id(del_vm.id)
+        original_question_del = gui.QMessageBox.question
+        gui.QMessageBox.question = (
+            lambda *a, **k: gui.QMessageBox.StandardButton.No
+        )
+        try:
+            window.delete_vm()
+        finally:
+            gui.QMessageBox.question = original_question_del
+        kept_on_no = del_disk.exists() and store.get(del_vm.id) is not None
+        gui.QMessageBox.question = (
+            lambda *a, **k: gui.QMessageBox.StandardButton.Yes
+        )
+        try:
+            window.delete_vm()
+        finally:
+            gui.QMessageBox.question = original_question_del
+        check(
+            OK
+            if kept_on_no
+            and not del_disk.exists()
+            and not del_backup.exists()
+            and store.get(del_vm.id) is None
+            else FAIL,
+            "Eliminar VM borra archivos",
+            "disco y copia externa borrados",
+        )
+
         deleted = app is not None
         store.delete(vm.id)
         window.refresh()

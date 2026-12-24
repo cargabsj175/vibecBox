@@ -1108,6 +1108,37 @@ def main(argv: list[str] | None = None) -> int:
             "nombre duplicado, destino existente y origen ausente rechazados",
         )
 
+        delete_vm_cfg = models.VMConfig(
+            name="VM para borrar",
+            disk_gb=1,
+            disk_path=str(root / "borrar" / "vm.qcow2"),
+        )
+        delete_disk = qemu.create_disk(delete_vm_cfg, qemu_img=qemu_img)
+        snap_dir = core.data_home() / "snapshots"
+        snap_dir.mkdir(parents=True, exist_ok=True)
+        default_backup = snap_dir / f"{delete_vm_cfg.slug}-20260101-000000.qcow2"
+        default_backup.write_bytes(b"copia")
+        other_backup = snap_dir / "otra-vm-20260101-000000.qcow2"
+        other_backup.write_bytes(b"otra")
+        removed_files = qemu.delete_vm_files(delete_vm_cfg)
+        check(
+            OK
+            if not delete_disk.exists()
+            and not default_backup.exists()
+            and other_backup.exists()
+            and sorted(removed_files) == sorted([delete_disk, default_backup])
+            else FAIL,
+            "Borrar archivos de la VM",
+            f"{len(removed_files)} archivo(s) borrado(s)",
+        )
+        other_backup.unlink(missing_ok=True)
+        missing_removed = qemu.delete_vm_files(delete_vm_cfg)
+        check(
+            OK if missing_removed == [] else FAIL,
+            "Borrar VM sin archivos",
+            "sin error si ya no existen",
+        )
+
         # ---------------------------------------------------------------- #
         # 8. Plantillas de SO clásicos
         # ---------------------------------------------------------------- #

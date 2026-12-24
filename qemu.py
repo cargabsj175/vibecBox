@@ -1117,9 +1117,34 @@ def clone_vm(
     return config
 
 
+def delete_vm_files(vm: models.VMConfig) -> list[Path]:
+    """Borra el disco qcow2 de una VM y sus copias externas por defecto."""
+    removed: list[Path] = []
+    disk = vm.resolved_disk_path()
+    try:
+        if disk.is_file():
+            disk.unlink()
+            removed.append(disk)
+    except OSError as exc:
+        raise DiskError(f"No se pudo borrar el disco {disk}: {exc}") from exc
+
+    snapshots_dir = core.data_home() / "snapshots"
+    if snapshots_dir.is_dir():
+        for path in sorted(snapshots_dir.glob(f"{vm.slug}-*.qcow2")):
+            try:
+                path.unlink()
+                removed.append(path)
+            except OSError as exc:
+                raise DiskError(
+                    f"No se pudo borrar la copia {path}: {exc}"
+                ) from exc
+    return removed
+
+
 __all__ = [
     "AARCH64_FIRMWARE_NAME",
     "SNAPSHOT_NAME_RE",
+    "delete_vm_files",
     "SNAPSHOT_TIMEOUT_S",
     "SnapshotInfo",
     "backup_disk",

@@ -3351,16 +3351,35 @@ class MainWindow(QMainWindow):
             self,
             self.tr("Eliminar máquina virtual"),
             self.tr(
-                "¿Eliminar «{name}»?\n\nSe borrará su configuración. "
-                "El disco qcow2 no se elimina automáticamente."
-            ).format(name=vm.name),
+                "¿Eliminar «{name}»?\n\n"
+                "Se borrarán su configuración, el disco qcow2 y las copias "
+                "externas guardadas en la carpeta de instantáneas de "
+                "vibecBox.\n\nDisco: {path}"
+            ).format(name=vm.name, path=vm.resolved_disk_path()),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
+        try:
+            removed = qemu.delete_vm_files(vm)
+        except (qemu.DiskError, OSError) as exc:
+            QMessageBox.critical(
+                self,
+                self.tr("No se pudo eliminar la máquina"),
+                self.tr(
+                    "No se borraron los archivos de «{name}»:\n\n{error}"
+                ).format(name=vm.name, error=exc),
+            )
+            return
         self.store.delete(vm.id)
         self.refresh()
+        self.statusBar().showMessage(
+            self.tr("«{name}» eliminada · {count} archivo(s) borrado(s)").format(
+                name=vm.name, count=len(removed)
+            ),
+            6000,
+        )
 
     def start_vm(self) -> None:
         vm = self.selected_vm()
